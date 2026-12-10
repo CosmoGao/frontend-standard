@@ -8,9 +8,13 @@ import sys
 import tempfile
 import unittest
 
+ROOT = Path(__file__).resolve().parents[1]
+# 直接运行脚本时，Python 的模块搜索路径从 tests 目录开始。
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from validate import base_values, contrast, css_blocks
 
-ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ('VALIDATION.md', 'validation-results.json')
 
 
