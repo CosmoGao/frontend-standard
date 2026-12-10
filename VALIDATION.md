@@ -1,6 +1,6 @@
 # 颜色与文件一致性校验结果
 
-版本1.0 · 2026-11-23（Asia/Shanghai，UTC+8）
+版本1.1 · 2026-12-10（Asia/Shanghai，UTC+8）
 
 复现：`python3 validate.py`（Python 3 标准库，无第三方依赖）。
 

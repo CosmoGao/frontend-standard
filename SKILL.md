@@ -19,11 +19,11 @@ description: 在采用 Frontend Standard 的 Web 项目中实施页面、主题�
 
 | 遇到的任务 | 专项参考 |
 |---|---|
-| 独立验收、判定严重程度、组织证据 | [审查指南](references/review-guide.md) |
-| 在组件、样式或模板中定位违规线索 | [源码核查](references/code-audit.md) |
-| 设计或检查生成、等待、失败和恢复状态 | [AI 交互](references/ai-ux.md) |
-| 核对按下反馈、减少动态效果、字号和中英文混排 | [动效与排版](references/motion-and-typography.md) |
-| 核对动作与反馈文案、确认流程、装饰取舍 | [文案与工艺](references/writing-and-craft.md) |
+| 按五个镜头独立验收，按严重程度与证据输出审查结果 | [审查指南](references/review-guide.md) |
+| 查找九类业务源码线索，核实命中与行内豁免 | [源码核查](references/code-audit.md) |
+| 标注生成来源，设计进度、中止与恢复、写入确认和无 AI 路径 | [AI 交互](references/ai-ux.md) |
+| 核对可打断动效、三种用户偏好和中英文光学排版 | [动效与排版](references/motion-and-typography.md) |
+| 核对动词闭环、撤销与确认、错误反馈及装饰裁减 | [文案与工艺](references/writing-and-craft.md) |
 
 ## 两种模式共用的基线
 

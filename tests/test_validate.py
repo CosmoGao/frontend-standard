@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 
+from validate import base_values, contrast, css_blocks
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORTS = ('VALIDATION.md', 'validation-results.json')
@@ -19,6 +20,29 @@ def validate(root, *options):
 
 
 class RepositoryTests(unittest.TestCase):
+    def test_prefers_more_contrast(self):
+        css = (ROOT / 'tokens.css').read_text(encoding='utf-8')
+        blocks = list(css_blocks(re.sub(r'/\*[\s\S]*?\*/', '', css)))
+        enhanced = []
+        for selectors, body in blocks:
+            if selectors == ['@media (prefers-contrast: more)']:
+                enhanced.extend(css_blocks(body))
+            else:
+                enhanced.append((selectors, body))
+
+        for theme in (None, 'light', 'dark'):
+            with self.subTest(theme=theme):
+                base, _ = base_values(blocks, theme)
+                more, _ = base_values(enhanced, theme)
+                self.assertEqual(more['--focus-width'], '3px')
+                self.assertEqual(more['--focus-offset'], '2px')
+                for surface in ('bg', 'surface', 'surface-hover', 'surface-active'):
+                    background = more['--color-' + surface]
+                    border_ratio = contrast(more['--color-control-border'], background)
+                    self.assertGreater(border_ratio, contrast(base['--color-control-border'], background))
+                    self.assertGreaterEqual(border_ratio, 3)
+                    self.assertGreaterEqual(contrast(more['--color-focus'], background), 3)
+
     def test_repository(self):
         result = validate(ROOT, '--no-write')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
