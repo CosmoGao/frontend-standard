@@ -42,6 +42,34 @@ def css_blocks(css):
             start = match.end()
 
 
+def base_values(blocks, theme=None):
+    """计算 :root 与显式主题选择器下的变量。相同优先级取最后一条声明。"""
+    values = {}
+    priorities = {}
+    theme_colors = set()
+    theme_selectors = set()
+    if theme:
+        theme_selectors = {f':root[data-theme={value}]' for value in (theme, f'"{theme}"', f"'{theme}'")}
+    statements = r'''(?:[^;"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+'''
+    for selectors, body in blocks:
+        themed = not theme_selectors.isdisjoint(selectors)
+        if not themed and ':root' not in selectors:
+            continue
+        for statement in re.findall(statements, body):
+            name, colon, value = statement.strip().partition(':')
+            name = name.rstrip()
+            if not colon or not name.startswith('--'):
+                continue
+            important = re.search(r'!\s*important\s*$', value, re.I)
+            priority = (bool(important), themed)
+            if priority >= priorities.get(name, (False, False)):
+                values[name] = (value[:important.start()] if important else value).strip()
+                priorities[name] = priority
+            if themed and name.startswith('--color-'):
+                theme_colors.add(name)
+    return values, theme_colors
+
+
 def contrast_rows(theme, colors):
     rows = []
 
@@ -79,12 +107,12 @@ def check_tokens(data, css, spec, check):
     check('主题 token 键一一对应', set(themes['light']) == set(themes['dark']))
     css = re.sub(r'/\*[\s\S]*?\*/', '', css)
     blocks = list(css_blocks(css))
-    shared_base = '\n'.join(body for selectors, body in blocks if ':root' in selectors)
+    root_values, _ = base_values(blocks)
+    shared_scopes = [root_values]
     for theme, colors in themes.items():
-        found = {}
-        for selectors, body in blocks:
-            if f':root[data-theme="{theme}"]' in selectors:
-                found.update(re.findall(r'--color-([\w-]+):\s*([^;]+);', body))
+        values, theme_colors = base_values(blocks, theme)
+        shared_scopes.append(values)
+        found = {name[len('--color-'):]: values[name] for name in theme_colors}
         check(f'{theme}: CSS 颜色与 JSON 完全一致', found == colors)
         for key, value in colors.items():
             check(f'{theme}.{key} 为 HEX/HEX8', re.fullmatch(r'#[0-9A-F]{6}(?:[0-9A-F]{2})?', value))
@@ -92,7 +120,7 @@ def check_tokens(data, css, spec, check):
                 check(f'{key} 主规范颜色表一致', f'| `{key}` | `{value}` | `{themes["dark"].get(key)}` |' in spec)
         rows.extend(contrast_rows(theme, colors))
     for key, value in data['shared'].items():
-        check(f'共享 {key} CSS/JSON一致', f'--{key}: {value};' in shared_base)
+        check(f'共享 {key} CSS/JSON一致', all(scope.get('--' + key) == value for scope in shared_scopes))
         check(f'共享 {key} 文档/JSON一致', f'| `{key}` | `{value}` |' in spec)
     sizes = {'control-h': '36px', 'control-h-compact': '32px', 'control-h-touch': '44px',
              'table-row-h': '40px', 'radius-control': '8px', 'radius-card': '12px',
@@ -123,6 +151,12 @@ def skill_metadata(skill):
         if not field or field[1] in fields:
             return {}
         key, value = field[1], field[2].strip()
+        # 引号内的井号属于标量，只有标量外、空白后的井号才开始注释。
+        scalar = re.fullmatch(r'''("(?:\\.|[^"\\])*"|'(?:''|[^'])*')(?:\s+#.*)?''', value)
+        if scalar:
+            value = scalar[1]
+        elif not value.startswith(('"', "'")):
+            value = re.split(r'\s+#', value, maxsplit=1)[0]
         if value in ('|', '>', '|-', '>-', '|+', '>+'):
             parts = []
             while i < len(header) and (not header[i].strip() or header[i].startswith(' ')):
@@ -143,7 +177,6 @@ def skill_metadata(skill):
                 return {}
             value = value[1:-1].replace("''", "'")
         else:
-            value = re.split(r'\s+#', value, maxsplit=1)[0]
             if (not value or value[0] in '!&*[]{}#,|>@`%"\'' or re.search(r':(?:\s|$)|^[?:-](?:\s|$)', value)
                     or value.lower() in ('null', '~', 'true', 'false') or re.fullmatch(r'[+-]?\d+(\.\d+)?', value)):
                 return {}
@@ -187,6 +220,13 @@ def check_plugins(root, check):
     def root_skill(path):
         return path in ('.', './') and (root / path / 'SKILL.md').is_file()
 
+    entry_path = root / 'skills/frontend-standard/SKILL.md'
+    entry_text = entry_path.read_text(encoding='utf-8') if entry_path.is_file() else ''
+    entry_meta = skill_metadata(entry_text)
+    check('Codex 插件入口名称与描述', entry_meta.get('name') == 'frontend-standard' and entry_meta.get('description'))
+    check('Codex 插件入口链接到根 SKILL.md',
+          '](../../SKILL.md)' in entry_text and (entry_path.parent / '../../SKILL.md').is_file())
+
     claude_name = '.claude-plugin/plugin.json'
     claude = manifest(claude_name)
     keywords = claude.get('keywords')
@@ -218,10 +258,12 @@ HOME_PATHS = re.compile(r'''(?ix)
     (?:/(?:Users|home)/[^\s/"'<>]+ | [a-z]:[\\/]+(?:Users|Documents\x20and\x20Settings)[\\/]+ | file:/{3})
 ''')
 SECRET = re.compile(r'''(?x)
-    (?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}
-    | (?:AKIA|ASIA)[A-Z0-9]{16}
-    | sk-(?:[A-Za-z0-9_-]{20,})
-    | xox[baprs]-[A-Za-z0-9-]{12,}
+    \b(?:
+        (?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{20,}
+        | (?:AKIA|ASIA)[A-Z0-9]{16}
+        | sk-[A-Za-z0-9_-]{20,}
+        | xox[baprs]-[A-Za-z0-9-]{12,}
+    )
     | -----BEGIN\s+(?:[A-Z0-9]+\s+)*PRIVATE\s+KEY-----
     | (?i:\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|token|password)\b["']?\s*[:=]\s*["']?[A-Za-z0-9_+/=-]{16,})
 ''')

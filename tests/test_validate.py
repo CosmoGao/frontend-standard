@@ -1,6 +1,7 @@
 """通过命令行校验真实规范与临时损坏的分发副本。"""
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -84,6 +85,18 @@ class FixtureTests(unittest.TestCase):
         self.append(name, '\n}\n')
         self.fails('dark: CSS 颜色与 JSON 完全一致')
 
+    def test_effective_shared_declaration(self):
+        name = 'tokens.css'
+        self.append(name, '\n:root { --control-h: 24px; }\n')
+        self.fails('共享 control-h CSS/JSON一致')
+        self.append(name, ':root { --control-h: 25px; --control-h:36px }\n')
+        self.append(name, '@media (prefers-contrast: more) { :root { --control-h: 44px; } }\n')
+        self.passes('--no-write')
+        self.append(name, ':root[data-theme="dark"] { --control-h:24px }\n')
+        self.fails('共享 control-h CSS/JSON一致')
+        self.append(name, ':root { --control-h: 36px !important; --control-h: 24px; }\n')
+        self.passes('--no-write')
+
     def test_metadata_and_deterministic_reports(self):
         data = json.loads((self.root / 'tokens.json').read_text(encoding='utf-8'))
         old_version = data['meta']['version']
@@ -132,6 +145,35 @@ class FixtureTests(unittest.TestCase):
         path.write_text('---\nname: frontend-standard\ndescription: >-\n  设计与审查\n---\n' + body, encoding='utf-8')
         self.passes('--no-write')
 
+    def test_quoted_yaml_comments(self):
+        self.replace('SKILL.md', 'name: frontend-standard', 'name: "frontend-standard" # Skill 名称')
+        path = self.root / 'SKILL.md'
+        original = path.read_text(encoding='utf-8')
+        for value in ['" # " # 描述', "' # ' # 描述", '"带\\"引号 # 的描述" # 描述', "'带''引号 # 的描述' # 描述"]:
+            with self.subTest(value=value):
+                path.write_text(re.sub(r'^description:.*$', lambda _: 'description: ' + value,
+                                       original, flags=re.M), encoding='utf-8')
+                self.passes('--no-write')
+        self.replace('SKILL.md', '"frontend-standard" #', '"frontend-standard#额外内容" #')
+        self.fails('SKILL.md YAML frontmatter')
+
+    def test_codex_skill_entry(self):
+        entry = self.root / 'skills/frontend-standard/SKILL.md'
+        link, = re.findall(r'\]\(([^)]+)\)', entry.read_text(encoding='utf-8'))
+        canonical = (entry.parent / link).resolve()
+        self.assertEqual(canonical, self.root / 'SKILL.md')
+        targets = set(re.findall(r'\]\(([^)]+)\)', canonical.read_text(encoding='utf-8')))
+        expected = {'FRONTEND-SPEC.md', 'tokens.json', 'tokens.css', 'CHECKLIST.md'}
+        expected.update(p.relative_to(self.root).as_posix() for p in (self.root / 'references').glob('*.md'))
+        self.assertTrue(expected <= targets)
+        for target in expected:
+            self.assertTrue((canonical.parent / target).read_bytes())
+        self.replace(entry, link, '../SKILL.md')
+        self.fails('Codex 插件入口链接到根 SKILL.md')
+        entry.unlink()
+        self.fails('Codex 插件入口名称与描述')
+        self.passes('--vendor', '--no-write')
+
     def test_plugin_json_and_fields(self):
         for name in ('.claude-plugin/plugin.json', '.agents/plugins/marketplace.json'):
             with self.subTest(name=name):
@@ -155,7 +197,7 @@ class FixtureTests(unittest.TestCase):
         self.fails('source 指向根目录入口')
 
     def test_vendor_checks_core_without_plugin_manifests(self):
-        for directory in ('.claude-plugin', '.agents'):
+        for directory in ('.claude-plugin', '.agents', 'skills'):
             shutil.rmtree(self.root / directory)
         self.passes('--vendor', '--no-write')
         self.fails('.agents/plugins/marketplace.json 为有效 JSON 对象')
@@ -171,7 +213,7 @@ class FixtureTests(unittest.TestCase):
             '私有域名': ['https://service.' + suffix for suffix in ['local', 'internal', 'corp', 'lan', 'intranet']],
             '内网或回环链接': ['[测试](http://' + host + ')' for host in
                            ['10.1.2.3', '172.31.0.10', '192.168.1.1', '127.0.0.1', 'localhost', '[::1]']],
-            '疑似密钥': ['ghp_' + 'A' * 36, '-----BEGIN ' + 'RSA PRIVATE KEY-----',
+            '疑似密钥': ['ghp_' + 'A' * 36, 'sk-' + 'X' * 32, '-----BEGIN ' + 'RSA PRIVATE KEY-----',
                        'api_key=' + 'X' * 32],
         }
         for label, values in samples.items():
@@ -183,6 +225,10 @@ class FixtureTests(unittest.TestCase):
                     self.assertNotIn(value, result.stdout + result.stderr)
         fixture.write_text('https://172.15.0.1/\nhttps://172.32.0.1/', encoding='utf-8')
         self.passes('--vendor', '--no-write')
+
+    def test_css_class_is_not_a_secret(self):
+        self.append('README.md', '\nmask-linear-from-transparent\n')
+        self.passes('--no-write')
 
 
 if __name__ == '__main__':

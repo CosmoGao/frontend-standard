@@ -4,8 +4,8 @@
   "scope": "计划中合法 token 组合，不检查 DOM、真实背景叠加、焦点几何、屏幕阅读器或整站合规",
   "contrastTests": 166,
   "contrastPass": 166,
-  "structuralChecks": 300,
-  "structuralPass": 300,
+  "structuralChecks": 302,
+  "structuralPass": 302,
   "results": [
     {
       "theme": "light",
@@ -2985,6 +2985,14 @@
     },
     {
       "check": "references/writing-and-craft.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "Codex 插件入口名称与描述",
+      "pass": true
+    },
+    {
+      "check": "Codex 插件入口链接到根 SKILL.md",
       "pass": true
     },
     {
