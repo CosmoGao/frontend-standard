@@ -1,0 +1,10 @@
+{
+  "name": "frontend-standard",
+  "version": "1.1.0",
+  "description": "按前端与 VI 规范实施 Web 界面并独立审查交付结果。",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/CosmoGao/frontend-standard",
+  "homepage": "https://github.com/CosmoGao/frontend-standard",
+  "keywords": ["frontend", "design-review", "accessibility"],
+  "skills": "./"
+}

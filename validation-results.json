@@ -4,8 +4,8 @@
   "scope": "计划中合法 token 组合，不检查 DOM、真实背景叠加、焦点几何、屏幕阅读器或整站合规",
   "contrastTests": 166,
   "contrastPass": 166,
-  "structuralChecks": 272,
-  "structuralPass": 272,
+  "structuralChecks": 302,
+  "structuralPass": 302,
   "results": [
     {
       "theme": "light",
@@ -2921,6 +2921,126 @@
     },
     {
       "check": "基线尺寸 font-size-mobile",
+      "pass": true
+    },
+    {
+      "check": "FRONTEND-SPEC.md 版本与 tokens.json 一致",
+      "pass": true
+    },
+    {
+      "check": "LICENSE 包含标准 Apache License 2.0 标识",
+      "pass": true
+    },
+    {
+      "check": "SKILL.md 存在",
+      "pass": true
+    },
+    {
+      "check": "SKILL.md YAML frontmatter 名称与描述",
+      "pass": true
+    },
+    {
+      "check": "SKILL.md 总行数 ≤450",
+      "pass": true
+    },
+    {
+      "check": "SKILL.md 索引五份专项参考",
+      "pass": true
+    },
+    {
+      "check": "references/ai-ux.md 在 SKILL.md 中有索引",
+      "pass": true
+    },
+    {
+      "check": "references/ai-ux.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "references/code-audit.md 在 SKILL.md 中有索引",
+      "pass": true
+    },
+    {
+      "check": "references/code-audit.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "references/motion-and-typography.md 在 SKILL.md 中有索引",
+      "pass": true
+    },
+    {
+      "check": "references/motion-and-typography.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "references/review-guide.md 在 SKILL.md 中有索引",
+      "pass": true
+    },
+    {
+      "check": "references/review-guide.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "references/writing-and-craft.md 在 SKILL.md 中有索引",
+      "pass": true
+    },
+    {
+      "check": "references/writing-and-craft.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "Codex 插件入口名称与描述",
+      "pass": true
+    },
+    {
+      "check": "Codex 插件入口链接到根 SKILL.md",
+      "pass": true
+    },
+    {
+      "check": ".claude-plugin/plugin.json 为有效 JSON 对象",
+      "pass": true
+    },
+    {
+      "check": ".claude-plugin/plugin.json 插件字段",
+      "pass": true
+    },
+    {
+      "check": ".claude-plugin/plugin.json skills 指向根目录入口",
+      "pass": true
+    },
+    {
+      "check": ".agents/plugins/marketplace.json 为有效 JSON 对象",
+      "pass": true
+    },
+    {
+      "check": ".agents/plugins/marketplace.json 市场字段",
+      "pass": true
+    },
+    {
+      "check": ".agents/plugins/marketplace.json 插件字段",
+      "pass": true
+    },
+    {
+      "check": ".agents/plugins/marketplace.json source 指向根目录入口",
+      "pass": true
+    },
+    {
+      "check": ".agents/plugins/marketplace.json policy 安装策略",
+      "pass": true
+    },
+    {
+      "check": "公开安全扫描：私有域名",
+      "pass": true
+    },
+    {
+      "check": "公开安全扫描：内网或回环链接",
+      "pass": true
+    },
+    {
+      "check": "公开安全扫描：本机绝对路径",
+      "pass": true
+    },
+    {
+      "check": "公开安全扫描：疑似密钥",
       "pass": true
     }
   ],
