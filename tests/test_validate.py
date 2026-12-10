@@ -24,6 +24,19 @@ def validate(root, *options):
 
 
 class RepositoryTests(unittest.TestCase):
+    def test_distribution_manifest(self):
+        result = validate(ROOT, '--check-manifest')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        names = [line.split('  ')[1] for line in
+                 (ROOT / 'MANIFEST.sha256').read_text(encoding='utf-8').splitlines()]
+        self.assertEqual(names, [
+            'AGENTS.md', 'AI-INSTRUCTIONS.md', 'CHANGELOG.md', 'CHECKLIST.md', 'FRONTEND-SPEC.md',
+            'LICENSE', 'README.md', 'SKILL.md', 'VALIDATION.md', 'project-brand.json',
+            'references/ai-ux.md', 'references/code-audit.md', 'references/motion-and-typography.md',
+            'references/review-guide.md', 'references/writing-and-craft.md', 'tokens.css',
+            'tokens.json', 'validate.py', 'validation-results.json',
+        ])
+
     def test_prefers_more_contrast(self):
         css = (ROOT / 'tokens.css').read_text(encoding='utf-8')
         blocks = list(css_blocks(re.sub(r'/\*[\s\S]*?\*/', '', css)))
@@ -86,6 +99,40 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(message, result.stdout + result.stderr)
         return result
+
+    def test_manifest_update_is_explicit(self):
+        manifest = self.root / 'MANIFEST.sha256'
+        original = manifest.read_bytes()
+        self.append('README.md', '\n文档修订\n')
+        self.passes()
+        self.fails('MANIFEST.sha256', '--check-manifest')
+        self.assertEqual(manifest.read_bytes(), original)
+        result = validate(self.root, '--update-manifest')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(manifest.read_bytes(), original)
+        result = validate(self.root, '--check-manifest')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        updated = manifest.read_bytes()
+        (self.root / 'LICENSE').unlink()
+        for flag in ('--check-manifest', '--update-manifest'):
+            result = validate(self.root, flag)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn('LICENSE', result.stderr)
+            self.assertEqual(manifest.read_bytes(), updated)
+
+    def test_manifest_requires_canonical_entries(self):
+        manifest = self.root / 'MANIFEST.sha256'
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        for label, entries in [('缺项', lines[:-1]), ('重复', lines + lines[:1]),
+                               ('顺序', list(reversed(lines))),
+                               ('多项', lines + [b'0' * 64 + b'  extra.md\n']),
+                               ('分隔符', [lines[0].replace(b'  ', b' '), *lines[1:]])]:
+            with self.subTest(label=label):
+                manifest.write_bytes(b''.join(entries))
+                self.fails('MANIFEST.sha256', '--check-manifest')
+        manifest.unlink()
+        self.fails('MANIFEST.sha256', '--check-manifest')
+        self.assertFalse(manifest.exists())
 
     def test_contrast_thresholds(self):
         data = json.loads((self.root / 'tokens.json').read_text(encoding='utf-8'))

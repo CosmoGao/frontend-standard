@@ -50,15 +50,26 @@ class SyncTests(unittest.TestCase):
             lines.append(f'{sha256(data).hexdigest()}  {name}\n')
         (self.source / sync.MANIFEST).write_bytes(''.join(lines).encode())
 
-    def cli(self, *args, check_source=True, code=0):
+    def cli(self, *args, check_source=True, code=0, source=None):
         command = [sys.executable, str(ROOT / 'scripts/sync.py'), '--target', str(self.target), '--json']
         if check_source:
-            command.extend(['--source', str(self.source)])
+            command.extend(['--source', str(self.source if source is None else source)])
         proc = subprocess.run(command + list(args), capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(proc.returncode, code, proc.stderr + proc.stdout)
         result = json.loads(proc.stdout)
         self.assertEqual(bool(result['errors']), code != 0)
         return result
+
+    def test_repository_sync_and_vendor_validation(self):
+        self.cli(source=ROOT)
+        before = snapshot(self.target)
+        self.cli('--check', source=ROOT)
+        second = self.cli(source=ROOT)
+        self.assertEqual({row['status'] for row in second['files']}, {'unchanged'})
+        result = subprocess.run([sys.executable, 'validate.py', '--vendor', '--no-write'],
+                                cwd=self.vendor, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(snapshot(self.target), before)
 
     def test_initialize_idempotent_and_check(self):
         first = self.cli()
