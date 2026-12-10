@@ -6,10 +6,47 @@ import json
 import os
 import re
 import sys
+import tempfile
 from bisect import bisect_right
 from collections import defaultdict
+from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
+
+
+REFERENCE_FILES = (
+    'references/ai-ux.md', 'references/code-audit.md', 'references/motion-and-typography.md',
+    'references/review-guide.md', 'references/writing-and-craft.md',
+)
+DISTRIBUTION_FILES = (
+    'AGENTS.md', 'AI-INSTRUCTIONS.md', 'CHANGELOG.md', 'CHECKLIST.md', 'FRONTEND-SPEC.md',
+    'LICENSE', 'README.md', 'SKILL.md', 'VALIDATION.md', 'project-brand.json', *REFERENCE_FILES,
+    'tokens.css', 'tokens.json', 'validate.py', 'validation-results.json',
+)
+
+
+def distribution_manifest(root, update):
+    root = root.resolve()
+    lines = []
+    for name in sorted(DISTRIBUTION_FILES):
+        path = root / name
+        if not path.is_file() or path.resolve() != path:
+            raise ValueError(f'分发文件缺失或不是独立常规文件：{name}')
+        digest = sha256(path.read_bytes()).hexdigest()
+        lines.append(f'{digest}  {name}\n')
+    expected = ''.join(lines).encode('utf-8')
+    manifest = root / 'MANIFEST.sha256'
+    if manifest.is_symlink():
+        raise ValueError('MANIFEST.sha256 不能是符号链接')
+    if update:
+        with tempfile.TemporaryDirectory(dir=root) as stage:
+            new = Path(stage) / manifest.name
+            new.write_bytes(expected)
+            new.replace(manifest)
+    elif manifest.read_bytes() != expected:
+        raise ValueError('MANIFEST.sha256 与分发文件不一致，请核对改动后运行 --update-manifest')
+    print(f'MANIFEST.sha256 共 {len(lines)} 项，与分发文件一致。')
+    return 0
 
 
 def luminance(color):
@@ -195,8 +232,7 @@ def check_skill(root, check):
     check('SKILL.md 总行数 ≤450', len(skill.splitlines()) <= 450)
     indexed = set(re.findall(r'\breferences/[\w./-]+\.md\b', skill))
     available = {p.relative_to(root).as_posix() for p in (root / 'references').rglob('*.md') if p.is_file()}
-    required = {'review-guide', 'code-audit', 'ai-ux', 'motion-and-typography', 'writing-and-craft'}
-    check('SKILL.md 索引五份专项参考', {f'references/{name}.md' for name in required} <= indexed)
+    check('SKILL.md 索引五份专项参考', indexed.issuperset(REFERENCE_FILES))
     for name in sorted(indexed | available):
         check(f'{name} 在 SKILL.md 中有索引', name in indexed)
         check(f'{name} 存在且非空', name in available and read_text(root, name).strip())
@@ -926,7 +962,10 @@ def main():
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent, help='规范所在目录')
     parser.add_argument('--no-write', action='store_true', help='只校验，不写报告')
     parser.add_argument('--vendor', action='store_true', help='校验业务副本，跳过仓库级插件清单')
-    parser.add_argument('--audit-src', type=Path, metavar='PATH', help='只读审计业务源码目录或单个文件')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--audit-src', type=Path, metavar='PATH', help='只读审计业务源码目录或单个文件')
+    mode.add_argument('--check-manifest', action='store_true', help='只读核对分发文件、清单内容与顺序')
+    mode.add_argument('--update-manifest', action='store_true', help='按当前分发文件重新生成 MANIFEST.sha256')
     parser.add_argument('--json', action='store_true', help='以 JSON 输出源码审计结果')
     args = parser.parse_args()
     if args.audit_src is not None:
@@ -936,7 +975,11 @@ def main():
             parser.error(str(error))
     if args.json:
         parser.error('--json 需要配合 --audit-src 使用')
+    if args.update_manifest and args.no_write:
+        parser.error('--update-manifest 与 --no-write 不能同时使用')
     try:
+        if args.check_manifest or args.update_manifest:
+            return distribution_manifest(args.root, args.update_manifest)
         return validate(args.root, args.vendor, not args.no_write)
     except (OSError, KeyError, ValueError, TypeError) as error:
         print(f'规范校验失败：{error}', file=sys.stderr)

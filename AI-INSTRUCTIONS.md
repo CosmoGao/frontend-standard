@@ -1,8 +1,8 @@
 # 给开发 AI 的接入指令
 
-适用规范：前端与 VI 规范 1.0，2026-11-23（Asia/Shanghai，UTC+8）。
+本指令适用于 `main` 上的前端与 VI 规范 **1.1**（v1.1.0 筹备中），许可见 [Apache-2.0](LICENSE)。项目若固定使用已发布的 v1.0.0，请读取下列同版本文件，按规范 1.0 执行。
 
-## 获取方式 A：固定版本 URL
+## 获取方式 A：已发布的 v1.0.0 固定版本 URL
 
 先完整读取主规范：
 https://raw.githubusercontent.com/CosmoGao/frontend-standard/v1.0.0/FRONTEND-SPEC.md
@@ -18,17 +18,32 @@ https://github.com/CosmoGao/frontend-standard/releases/download/v1.0.0/frontend-
 
 ## 获取方式 B：本地 vendor 或单文件
 
-下载同版本 Release ZIP，将包内规范内容复制至项目 `docs/frontend-standard/`，之后按下方本地接入要求执行。也可只上传主规范；不得要求其他 agent 访问作者机器上的任何路径。
+采用 1.1 时，在已检出的规范仓库内运行以下命令。`../my-app` 表示业务项目。脚本先校验来源清单，将分发文件同步到业务项目的 `docs/frontend-standard/`，并为两个 Agent 入口生成引用同一份规范的规则。
+
+```bash
+python3 scripts/sync.py --source . --target ../my-app --agent-file AGENTS.md --agent-file CLAUDE.md
+```
+
+预览时加 `--dry-run`，业务 CI 检查时用同一命令加 `--check`。只维护 `AGENTS.md` 时可省略两个 `--agent-file`。首次接入会在已有规则末尾追加受管块，后续仅更新 `<!-- frontend-standard:begin -->` 与 `<!-- frontend-standard:end -->` 之间的内容。边界外原文逐字节保留，重复同步相同版本零改动。边界缺失一端、重复或顺序错误时，先修复边界再同步。
+
+若只能提供单个文件，上传所选版本的 `FRONTEND-SPEC.md` 并注明版本即可。
+
+## 获取方式 C：调用 1.1 Agent Skill
+
+安装步骤见 [README](README.md)。已同步完整分发副本的业务项目也可直接让 Agent 打开 `docs/frontend-standard/SKILL.md`。先读项目规则、主规范与令牌，再依任务从入口表选读 `references/*.md`。
+
+- **Implement** 调用示例：“用 frontend-standard 的 Implement 模式实施本次表单改动，复用现有组件，按清单记录验证结果。”
+- **Design Review** 调用示例：“用 frontend-standard 的 Design Review 模式只读审查本次表单改动。按 `references/review-guide.md` 的五个镜头检查，给出严重程度、规范条款、文件行号或可复现状态、测量值与最小修正建议。列出 What works 和证据缺口。”
 
 ## 1. 最短任务提示（单文件）
 
 把 `FRONTEND-SPEC.md` 上传给 AI，并附上：
 
-> 请先完整读取所附《前端与 VI 规范》1.0，再进行我本次授权的前端开发。把它作为视觉、组件状态、布局、响应式与验收基线；先检查当前项目指令和现有组件，复用组件、使用语义令牌，不擅自改产品名称、logo 或 VI。先说明将使用的页面模板、组件映射、项目可配置品牌项及冲突。只拿到主规范时也要按其令牌表实现浅深主题与完整状态；不能自行另造色值或忽略无障碍/滚动/触控规则。遵循更高优先级项目指令，冲突时列出，不自行覆盖。完成后按主规范的验收项报告具体测试证据和未完成项。
+> 请先完整读取所附《前端与 VI 规范》，确认文件标注的内容版本，再进行我本次授权的前端开发。把它作为视觉、组件状态、布局、响应式与验收基线；先检查当前项目指令和现有组件，复用组件、使用语义令牌，不擅自改产品名称、logo 或 VI。先说明将使用的页面模板、组件映射、项目可配置品牌项及冲突。只拿到主规范时也要按其令牌表实现浅深主题与完整状态；不能自行另造色值或忽略无障碍/滚动/触控规则。遵循更高优先级项目指令，冲突时列出，不自行覆盖。完成后按主规范的验收项报告具体测试证据和未完成项。
 
 ## 2. 完整包放入项目
 
-建议复制本目录至 `docs/frontend-standard/`。仅加入文档和 token 并不自动修改现有页面；由项目实际开发任务决定实施范围。
+手动接入时，将分发文件按清单中的相对路径放入 `docs/frontend-standard/`。已用同步脚本生成受管块的项目可直接使用该块。
 
 把以下片段**合并追加**到已有 `AGENTS.md`、`CLAUDE.md` 或所用开发工具的项目规则文件中，不覆盖原文件，不删除既有指令。路径按实际目录调整。项目规则文件格式不支持 Markdown 时按其合法格式转写同样含义，不盲目粘贴。
 
@@ -36,7 +51,7 @@ https://github.com/CosmoGao/frontend-standard/releases/download/v1.0.0/frontend-
 ## 前端与 VI 基线
 
 涉及 UI/前端页面、主题、组件或品牌呈现的任务时：
-1. 完整读取 docs/frontend-standard/FRONTEND-SPEC.md（v1.0）。
+1. 完整读取 docs/frontend-standard/FRONTEND-SPEC.md（内容版本 1.1）。
 2. 读取 docs/frontend-standard/AI-INSTRUCTIONS.md 和 CHECKLIST.md。
 3. 以 tokens.json 为机器值来源，tokens.css 为可直接导入的变量；
    主规范是解释与验收来源。不一致时报告并修复，不随意择一。
@@ -78,6 +93,15 @@ https://github.com/CosmoGao/frontend-standard/releases/download/v1.0.0/frontend-
 - 将品牌变更提案与普通开发分开；未经授权只保留产品现有 VI，不能说“规范要求改名/换标”。
 
 ## 5. 提交前报告模板
+
+使用 1.1 时，在业务项目根目录运行以下检查，将 `src` 替换为本次涉及的前端源码目录。
+
+```bash
+python3 docs/frontend-standard/validate.py --vendor --no-write
+python3 docs/frontend-standard/validate.py --audit-src src
+```
+
+源码审计退出码 1 表示有命中，按输出的 `path:line`、规则 ID 与规范条款逐项复核。需要机器可读结果时加 `--json`。例外按 `references/code-audit.md` 记录规则 ID 与具体理由。结合浏览器复验填写报告。
 
 ```text
 已改：文件/路由/组件

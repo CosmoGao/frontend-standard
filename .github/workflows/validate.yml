@@ -18,4 +18,5 @@ jobs:
           python-version: '3.11'
       - run: python3 validate.py
       - run: git diff --exit-code VALIDATION.md validation-results.json
+      - run: python3 validate.py --check-manifest
       - run: python3 -m unittest discover -s tests -v
