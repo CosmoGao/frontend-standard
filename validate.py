@@ -6,6 +6,8 @@ import json
 import os
 import re
 import sys
+from bisect import bisect_right
+from collections import defaultdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -405,12 +407,418 @@ def markdown_report(data, report):
     return md
 
 
+AUDIT_RULES = {
+    'raw-hex-color': ('High', '§3', '颜色值直接写在业务样式中', '改用对应浅深主题的语义颜色变量。'),
+    'hsl-wrap-var': ('Critical', '§3, §14', 'HSL 函数包裹了完整颜色变量', '直接消费 var(--…) 的完整颜色值。'),
+    'outline-none-no-focus': ('Critical', '§6, §13', '移除了轮廓且缺少可见键盘焦点',
+                              '为同一控件补充 focus-visible 轮廓或焦点环。'),
+    'active-scale': ('Medium', '§4, §6', '按下态改变控件尺寸', '移除缩放，使用 active 背景色或边界色。'),
+    'placeholder-opacity': ('Medium', '§3, §7', '占位文字叠加透明度', '使用不透明的 --color-text-muted。'),
+    'control-uses-decorative-border': ('High', '§3, §6, §7', '控件轮廓使用了装饰边界色',
+                                       '将边界映射到 --color-control-border。'),
+    'fixed-table-row-height': ('Medium', '§8', '表格行使用固定高度', '改用 min-height，让多行文字撑开行高。'),
+    'icon-button-no-label': ('Critical', '§6, §13', '仅图标按钮缺少可访问名称',
+                             '添加描述动作的 aria-label、aria-labelledby 或 sr-only 文字。'),
+    'glassmorphism-backdrop': ('High', '§2, §2.3, §9', '表面使用了背景模糊',
+                               '使用 --color-surface 和明确边界区分层级。'),
+}
+
+STYLE_EXT = {'.css', '.scss', '.less'}
+AUDIT_EXT = STYLE_EXT | {'.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte', '.html'}
+AUDIT_SKIP = {'.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.venv', 'venv', '__pycache__', 'coverage'}
+HEX = re.compile(r'#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3})(?![\w-])', re.I)
+QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
+JS_STRING = QUOTED + r'|\x60(?:\\.|[^\x60\\])*\x60'
+CSS_URL = r'''url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)'''
+IGNORE = re.compile(r'frontend-standard-ignore:\s*([\w-]+(?:\s*,\s*[\w-]+)*)\s*\((.*)\)\s*$')
+CONTROL = re.compile(r'(?:^|[.#-])(?:input|textarea|select|checkbox|button|secondary(?:-button)?)(?![\w-])', re.I)
+ROW = re.compile(r'(?:^|[.#-])(?:tr|table-?row|data-row)(?![\w-])', re.I)
+COLOR_PROP = re.compile(r'(?:--[\w-]+|[\w-]*(?:color|background|border|shadow|outline|fill|stroke|gradient)[\w-]*)$', re.I)
+FIXED_SIZE = re.compile(r'\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\b', re.I)
+HSL_VAR = re.compile(r'\bhsla?\(\s*var\(\s*(--[\w-]+)\s*\)\s*\)', re.I)
+TAG_START = re.compile(r'<([a-zA-Z][\w.:-]*)(?=[\s/>])')
+ATTRIBUTE = re.compile(r'([:@\w.-]+)(?:\s*=\s*)?')
+BARE_ATTRIBUTE = re.compile(r"""[^\s"'<>={}]+""")
+QUOTED_VALUE = re.compile(QUOTED, re.S)
+BRACE_TOKEN = re.compile(JS_STRING + r'|[{}]', re.S)
+ICON = re.compile(r'<(svg|[\w.:-]*Icon|Icon[A-Z][\w.]*)\b(?:' + QUOTED + r'''|[^'"<>])*?(?:/>|>[\s\S]*?</\1\s*>)''')
+STYLE_TAG = re.compile(r'<style\b[^>]*>(.*?)</style\s*>', re.I | re.S)
+SCRIPT_TAG = re.compile(r'<script\b[^>]*>(.*?)</script\s*>', re.I | re.S)
+
+
+def audit_paths(target):
+    def fail(error):
+        raise error
+
+    if target.is_file():
+        if target.suffix.lower() in AUDIT_EXT:
+            yield target
+    elif target.is_dir():
+        for folder, dirs, files in os.walk(target, onerror=fail):
+            parent = Path(folder)
+            dirs[:] = sorted(d for d in dirs if d not in AUDIT_SKIP and
+                             (parent.name, d) != ('docs', 'frontend-standard'))
+            for name in sorted(files):
+                path = parent / name
+                if path.suffix.lower() in AUDIT_EXT and not path.is_symlink() and path.is_file():
+                    yield path
+    else:
+        raise ValueError(f'源码路径不是可读取的文件或目录：{target}')
+
+
+def blank(match):
+    """保留原始行列偏移。"""
+    return re.sub(r'[^\n]', ' ', match[0])
+
+
+def strip_comments(source, suffix, line_at):
+    ignores = defaultdict(set)
+    comments = [r'/\*[\s\S]*?(?:\*/|$)', r'<!--[\s\S]*?(?:-->|$)']
+    if suffix not in ('.css', '.html'):
+        comments.append(r'(?<!:)//[^\n]*')
+    tokens = re.compile(JS_STRING + '|' + CSS_URL + '|(' + '|'.join(comments) + ')', re.I)
+
+    def replace(match):
+        if match[1] is None:
+            return match[0]
+        content = match[0]
+        for prefix, suffix in (('<!--', '-->'), ('/*', '*/'), ('//', '')):
+            if content.startswith(prefix):
+                content = content[len(prefix):].removesuffix(suffix)
+                break
+        for offset, line in enumerate(content.splitlines()):
+            directive = IGNORE.fullmatch(line.strip().lstrip('*').strip())
+            if directive and directive[2].strip():
+                ignores[line_at(match.start()) + offset].update(key.strip() for key in directive[1].split(','))
+        return blank(match)
+
+    return tokens.sub(replace, source), ignores
+
+
+def opening_tags(source):
+    """逐属性读取开始标签，JSX 表达式中的引号、花括号和箭头不会提前结束标签。"""
+    cursor = 0
+    while start := TAG_START.search(source, cursor):
+        pos = start.end()
+        attrs = {}
+        while pos < len(source):
+            if source[pos].isspace():
+                pos += 1
+                continue
+            if source.startswith(('/>', '>'), pos):
+                pos += 2 if source[pos] == '/' else 1
+                yield start[1], start.start(), pos, attrs
+                break
+            name = ATTRIBUTE.match(source, pos)
+            if name:
+                pos = name.end()
+                if not name[0].rstrip().endswith('='):
+                    attrs[name[1]] = ('', pos)
+                    continue
+            value = pos
+            if source.startswith('{', pos):
+                depth = 1
+                for token in BRACE_TOKEN.finditer(source, pos + 1):
+                    depth += (token[0] == '{') - (token[0] == '}')
+                    if not depth:
+                        pos = token.end()
+                        break
+                if depth:
+                    break
+            elif name and (quoted := QUOTED_VALUE.match(source, pos)):
+                pos = quoted.end()
+            elif name and (bare := BARE_ATTRIBUTE.match(source, pos)):
+                pos = bare.end()
+            else:
+                break
+            if name:
+                left, right = value, pos
+                if source[left] in ('"', "'", '{'):
+                    left += 1
+                    right -= 1
+                attrs[name[1]] = (source[left:right], left)
+        cursor = max(pos, start.end())
+
+
+def css_declarations(css, offset):
+    """分隔选择器与声明，保留条件规则和嵌套选择器的作用域。"""
+    stack = []
+    start = 0
+    for token in re.finditer(QUOTED + '|' + CSS_URL + r'|[;{}]', css, re.I):
+        mark = token[0]
+        if mark not in (';', '{', '}'):
+            continue
+        part = css[start:token.start()]
+        if mark == '{':
+            stack.append(part.strip())
+        else:
+            prop = re.fullmatch(r'\s*([@$]?[\w-]+)\s*:\s*(.*?)\s*', part, re.S)
+            if prop and (stack or prop[1].startswith(('$', '@'))):
+                yield tuple(stack) or ('',), prop[1], prop[2], offset + start + prop.start(1), offset + start + prop.start(2)
+            if mark == '}' and stack:
+                stack.pop()
+        start = token.end()
+
+
+def visible_outline(prop, value):
+    if prop in ('outline', 'outline-width', 'outline-style'):
+        return not re.search(r'(?:^|\s)(?:none|hidden|0(?:px)?|transparent)(?:\s|$)', value, re.I)
+    return prop == 'box-shadow' and not re.match(r'(?:none|initial|unset)\b', value, re.I)
+
+
+def focus_selector(stack, selector):
+    """将嵌套的 & 还原到控件，同时保留媒体查询等条件。"""
+    scope = tuple(part for part in stack[:-1] if part.startswith('@'))
+    for parent in reversed(stack[:-1]):
+        if not parent.startswith('@'):
+            selector = selector.replace('&', parent) if '&' in selector else parent + ' ' + selector
+    return scope, re.sub(r':focus(?:-visible)?\b', '', selector).strip()
+
+
+def examine_declarations(declarations, hit, definitions, class_focus=False):
+    declarations = list(declarations)
+    focus = set()
+    for stack, prop, value, _, _ in declarations:
+        if visible_outline(prop, value):
+            for selector in stack[-1].split(','):
+                if ':focus-visible' in selector:
+                    focus.add(focus_selector(stack, selector.strip()))
+
+    for stack, prop, value, pos, value_pos in declarations:
+        if prop.startswith('--'):
+            definitions[prop].add(value.strip())
+        if COLOR_PROP.fullmatch(prop) or prop.startswith(('$', '@')):
+            paint = re.sub(CSS_URL + '|' + QUOTED, blank, value, flags=re.I)
+            for match in HEX.finditer(paint):
+                hit('raw-hex-color', value_pos + match.start())
+        if prop in ('backdrop-filter', '-webkit-backdrop-filter') and re.search(r'\bblur\(', value, re.I):
+            hit('glassmorphism-backdrop', pos)
+        for selector in stack[-1].split(','):
+            selector = selector.strip()
+            subject = re.split(r'\s+|[>+~]', selector)[-1]
+            if prop == 'outline' and re.match(r'(?:none|0(?:px)?)(?:\s|$)', value, re.I):
+                scope, base = focus_selector(stack, selector)
+                if not class_focus and (scope, base) not in focus and (scope, '') not in focus:
+                    hit('outline-none-no-focus', pos)
+            if ':active' in subject and ((prop == 'scale' and value != 'none') or
+                                         (prop == 'transform' and re.search(r'\bscale(?:[XYZ]|3d)?\(', value, re.I))):
+                hit('active-scale', pos)
+            if '::placeholder' in subject and prop == 'opacity' and not opaque(value):
+                hit('placeholder-opacity', pos)
+            if CONTROL.search(subject) and prop.startswith('border') and decorative(value):
+                hit('control-uses-decorative-border', pos)
+            if ROW.search(subject) and prop == 'height' and (FIXED_SIZE.match(value) or value == 'var(--table-row-h)'):
+                hit('fixed-table-row-height', pos)
+
+
+def opaque(value):
+    return bool(re.fullmatch(r'(?:1(?:\.0+)?|100%)\s*(?:!important)?', value.strip(), re.I))
+
+
+def decorative(value):
+    return re.search(r'var\(\s*--color-border\s*\)', value)
+
+
+def examine_classes(classes, pos, control, row, hit):
+    words = list(re.finditer(r"""[^\s"'\x60{},]+""", classes))
+    indicator = r'(?:^|:)focus-visible:!?(?:outline|ring)(?:$|-(?!none\b|0\b|offset\b|transparent\b)[\w\[])'
+    focus = any(re.search(indicator, word[0]) for word in words)
+    for word in words:
+        utility = word[0].strip('()')
+        start = pos + word.start()
+        base = utility.rsplit(':', 1)[-1].lstrip('!')
+        if base == 'outline-none' and not focus:
+            hit('outline-none-no-focus', start)
+        if re.search(r'(?:^|:)active:!?scale-', utility):
+            hit('active-scale', start)
+        opacity = re.search(r'(?:^|:)placeholder[:-]opacity-(.+)$', utility)
+        if opacity and opacity[1] not in ('100', '[1]', '[100%]'):
+            hit('placeholder-opacity', start)
+        if re.fullmatch(r'backdrop-blur(?:-(?!none$|0$)[\w\[\].%-]+)?', base):
+            hit('glassmorphism-backdrop', start)
+        if control and base in ('border-[var(--color-border)]', 'border-border'):
+            hit('control-uses-decorative-border', start)
+        if row and re.fullmatch(r'h-(?:\d+(?:\.\d+)?|\[\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\])', base):
+            hit('fixed-table-row-height', start)
+        if re.search(r'(?:bg|text|border|ring|outline|fill|stroke|from|via|to|shadow)-\[#', utility):
+            color = HEX.search(utility)
+            if color:
+                hit('raw-hex-color', start + color.start())
+    return focus
+
+
+JS_PROP = re.compile(r"""(?<![\w-])([\w-]+)\s*:\s*(?:(['"])([^'"\n]*)\2|(\d+(?:\.\d+)?)(?=\s*[,}]))""")
+
+
+def object_styles(source, offset, selector):
+    for prop in JS_PROP.finditer(source):
+        name = re.sub(r'[A-Z]', lambda m: '-' + m[0].lower(), prop[1])
+        if prop[2]:
+            value, pos = prop[3], prop.start(3)
+        else:
+            value, pos = prop[4] + 'px', prop.start(4)
+        yield (selector,), name, value, offset + prop.start(1), offset + pos
+
+
+def examine_markup(source, hit, definitions):
+    tags = []
+    for tag, start, end, attrs in opening_tags(source):
+        tags.append((start, end))
+        name = tag.lower()
+        classes, class_pos = next((attrs[key] for key in ('className', 'class', ':class') if key in attrs), ('', end))
+        role = attrs.get('role', ('',))[0]
+        control = bool(CONTROL.search(name) or name == 'secondarybutton' or role in ('checkbox', 'textbox', 'combobox'))
+        row = name in ('tr', 'tablerow') or role == 'row'
+        class_focus = examine_classes(classes, class_pos, control, row, hit)
+        for attr, (value, pos) in attrs.items():
+            if attr == 'style':
+                selector = 'input' if control else 'tr' if row else 'element'
+                if not value.lstrip().startswith('{'):
+                    prefix = selector + '{'
+                    declarations = css_declarations(prefix + value + '}', pos - len(prefix))
+                else:
+                    declarations = object_styles(value, pos, selector)
+                examine_declarations(declarations, hit, definitions, class_focus)
+            elif attr.lower() in ('color', 'fill', 'stroke', 'bgcolor') and HEX.fullmatch(value.strip().strip("\"'")):
+                hit('raw-hex-color', pos + value.index('#'))
+        if name != 'button' or source[end-2:end] == '/>':
+            continue
+        if any(attrs.get(key, ('',))[0].strip().strip('"\'').strip() not in ('', 'null', 'undefined', 'false')
+               for key in ('aria-label', 'aria-labelledby', ':aria-label', ':aria-labelledby')):
+            continue
+        close = source.find('</' + tag + '>', end)
+        if close >= 0:
+            body = source[end:close]
+            rest, icons = ICON.subn('', body)
+            if icons and not re.sub(r'</?(?:span|i|div|b)\b[^<>]*>|\{\s*\}', '', rest).strip():
+                hit('icon-button-no-label', start)
+    return tags
+
+
+def full_color(variable, definitions):
+    """已知通道值优先于变量命名约定，别名可跨文件解析。"""
+    pending = [variable]
+    visited = set()
+    found = False
+    while pending:
+        name = pending.pop()
+        if name in visited:
+            continue
+        visited.add(name)
+        if name not in definitions:
+            if not (name.startswith('--color-') or name in ('--foreground', '--background', '--input', '--ring',
+                                                            '--border', '--primary', '--destructive')):
+                return False
+            found = True
+        for value in definitions.get(name, ()):
+            alias = re.fullmatch(r'var\(\s*(--[\w-]+)\s*\)', value)
+            if alias:
+                pending.append(alias[1])
+            elif HEX.fullmatch(value):
+                found = True
+            else:
+                return False
+    return found
+
+
+def examine_script(source, offset, hit, definitions):
+    examine_declarations(object_styles(source, offset, 'element'), hit, definitions)
+    literal = '(?:' + JS_STRING + ')'
+    class_prefix = (r'\b(?:cn|clsx|cva|classNames|twMerge)\s*\(\s*|'
+                    r'\b[\w$]*class(?:es|name|names)?\s*[:=]\s*')
+    for match in re.finditer('(?:' + class_prefix + ')(' + literal + r'(?:\s*[,+]\s*' + literal + ')*)',
+                             source, re.I):
+        examine_classes(match[1], offset + match.start(1), False, False, hit)
+
+
+def scan_source(path, display_path, definitions):
+    source = path.read_text(encoding='utf-8-sig')
+    lines = source.split('\n')
+    newlines = [match.start() for match in re.finditer('\n', source)]
+
+    def line_at(pos):
+        return 1 + bisect_right(newlines, pos)
+
+    code, ignores = strip_comments(source, path.suffix.lower(), line_at)
+    hits = set()
+
+    def hit(rule, pos, variable=''):
+        if rule == 'raw-hex-color' and path.name.lower() in ('tokens.css', 'brand-overrides.css'):
+            return
+        hits.add((pos, rule, variable))
+
+    suffix = path.suffix.lower()
+    if suffix in STYLE_EXT:
+        examine_declarations(css_declarations(code, 0), hit, definitions)
+    else:
+        for style in STYLE_TAG.finditer(code):
+            examine_declarations(css_declarations(style[1], style.start(1)), hit, definitions)
+        tags = examine_markup(code, hit, definitions)
+        if suffix in ('.js', '.ts', '.jsx', '.tsx'):
+            # 已解析的 JSX 属性自带控件与行的上下文，不作为独立 JS 对象再扫描。
+            begin = 0
+            for start, end in tags:
+                examine_script(code[begin:start], begin, hit, definitions)
+                begin = end
+            examine_script(code[begin:], begin, hit, definitions)
+        else:
+            for script in SCRIPT_TAG.finditer(code):
+                examine_script(script[1], script.start(1), hit, definitions)
+    for match in HSL_VAR.finditer(code):
+        hit('hsl-wrap-var', match.start(), match[1])
+
+    for pos, rule, variable in sorted(hits):
+        line = line_at(pos)
+        severity, spec, message, hint = AUDIT_RULES[rule]
+        finding = dict(path=display_path, line=line, rule=rule, severity=severity,
+                       spec='FRONTEND-SPEC.md ' + spec, message=message, hint=hint, snippet=lines[line-1].strip())
+        ignored = ignores.get(line, set()) | ignores.get(line - 1, set())
+        yield finding, variable, rule in ignored or 'all' in ignored
+
+
+def audit_source(target, as_json):
+    definitions = defaultdict(set)
+    candidates = []
+    scanned = 0
+    for path in audit_paths(target):
+        name = path.name if path == target else path.relative_to(target).as_posix()
+        candidates.extend(scan_source(path, name, definitions))
+        scanned += 1
+    findings = []
+    suppressed = 0
+    for finding, variable, ignored in candidates:
+        if variable and not full_color(variable, definitions):
+            continue
+        if ignored:
+            suppressed += 1
+        else:
+            findings.append(finding)
+    findings.sort(key=lambda f: (f['path'], f['line'], f['rule']))
+    if as_json:
+        print(json.dumps(dict(target=str(target), filesScanned=scanned, findingCount=len(findings),
+                              suppressedCount=suppressed, findings=findings), ensure_ascii=False))
+    else:
+        for finding in findings:
+            print('{path}:{line} [{severity}] {rule} ({spec}): {message} — {hint}'.format(**finding))
+        print(f'扫描 {scanned} 个文件，命中 {len(findings)} 条，豁免 {suppressed} 条。')
+    return int(bool(findings))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent, help='规范所在目录')
     parser.add_argument('--no-write', action='store_true', help='只校验，不写报告')
     parser.add_argument('--vendor', action='store_true', help='校验业务副本，跳过仓库级插件清单')
+    parser.add_argument('--audit-src', type=Path, metavar='PATH', help='只读审计业务源码目录或单个文件')
+    parser.add_argument('--json', action='store_true', help='以 JSON 输出源码审计结果')
     args = parser.parse_args()
+    if args.audit_src is not None:
+        try:
+            return audit_source(args.audit_src, args.json)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    if args.json:
+        parser.error('--json 需要配合 --audit-src 使用')
     try:
         return validate(args.root, args.vendor, not args.no_write)
     except (OSError, KeyError, ValueError, TypeError) as error:

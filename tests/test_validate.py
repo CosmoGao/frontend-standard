@@ -259,5 +259,232 @@ class FixtureTests(unittest.TestCase):
         self.passes('--no-write')
 
 
+class SourceAuditTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.src = self.root / 'app'
+        self.src.mkdir()
+
+    def write(self, name, content):
+        path = self.src / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding='utf-8')
+        return path
+
+    def audit(self, target=None, status=0):
+        target = target or self.src
+        result = validate(self.root, '--audit-src', str(target), '--json')
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(set(report), {'target', 'filesScanned', 'findingCount', 'suppressedCount', 'findings'})
+        self.assertEqual(report['target'], str(target))
+        self.assertEqual(report['findingCount'], len(report['findings']))
+        return report
+
+    def test_rules_and_locations(self):
+        self.write('views/panel.tsx', '''const view = <>
+  <Input
+    className="border-[var(--color-border)]" />
+  <TableRow className="h-[40px]" />
+  <Button onClick={() => close()}>
+    <CloseIcon />
+  </Button>
+</>
+''')
+        self.write('panel.css', '''.notice {
+  color: #aBc;
+  background: hsla(var(--color-bg));
+}
+.link:focus { outline: 0; }
+@media (hover: hover) {
+  .link:active {
+    transform: translateX(0) scale(.98);
+  }
+}
+input::placeholder { opacity: .5; }
+''')
+        self.write('nav.html', '<nav\n  class="backdrop-blur-sm">目录</nav>\n')
+        expected = {
+            'raw-hex-color': ('panel.css', 2, 'High', '§3'),
+            'hsl-wrap-var': ('panel.css', 3, 'Critical', '§3, §14'),
+            'outline-none-no-focus': ('panel.css', 5, 'Critical', '§6, §13'),
+            'active-scale': ('panel.css', 8, 'Medium', '§4, §6'),
+            'placeholder-opacity': ('panel.css', 11, 'Medium', '§3, §7'),
+            'control-uses-decorative-border': ('views/panel.tsx', 3, 'High', '§3, §6, §7'),
+            'fixed-table-row-height': ('views/panel.tsx', 4, 'Medium', '§8'),
+            'icon-button-no-label': ('views/panel.tsx', 5, 'Critical', '§6, §13'),
+            'glassmorphism-backdrop': ('nav.html', 2, 'High', '§2, §2.3, §9'),
+        }
+        reference = (ROOT / 'references/code-audit.md').read_text(encoding='utf-8')
+        self.assertEqual(set(expected), set(re.findall(r'^\| \x60([\w-]+)\x60 \|', reference, re.M)))
+        report = self.audit(status=1)
+        self.assertEqual((report['filesScanned'], report['findingCount'], report['suppressedCount']), (3, 9, 0))
+        self.assertEqual({f['rule'] for f in report['findings']}, set(expected))
+        result = validate(self.root, '--audit-src', str(self.src))
+        self.assertEqual(result.returncode, 1)
+        for f in report['findings']:
+            with self.subTest(rule=f['rule']):
+                path, line, severity, sections = expected[f['rule']]
+                self.assertEqual((f['path'], f['line'], f['severity'], f['spec']),
+                                 (path, line, severity, 'FRONTEND-SPEC.md ' + sections))
+                self.assertEqual(f['snippet'], (self.src / path).read_text(encoding='utf-8').splitlines()[line-1].strip())
+                self.assertTrue(f['message'] and f['hint'])
+                self.assertIn('{path}:{line} [{severity}] {rule} ({spec}): {message} — {hint}'.format(**f),
+                              result.stdout)
+        self.assertIn('扫描 3 个文件，命中 9 条，豁免 0 条', result.stdout)
+
+    def test_compliant_examples(self):
+        self.write('panel.scss', '''#abc {
+  background: url("sprite.svg#abcdef");
+  color: var(--color-text);
+  content: "#def";
+}
+.notice { color: hsl(var(--color-channels)); }
+.link:focus, .jump:focus { outline: none; }
+.link:focus-visible, .jump:focus-visible { outline: 2px solid var(--color-focus); }
+.action { outline: 0; &:focus-visible { outline: 2px solid var(--color-focus); } }
+.link:active { background: var(--color-surface-active); }
+.link:hover { transform: scale(1); }
+input::placeholder { color: var(--color-text-muted); opacity: 1; }
+input { border: 1px solid var(--color-control-border); }
+input + .divider { border-color: var(--color-border); }
+tr { min-height: 40px; }
+tr > .icon { height: 16px; }
+header { backdrop-filter: none; }
+''')
+        self.write('tokens.css', ':root { --ink: #123; --color-channels: 200 30% 50%; }')
+        self.write('brand-overrides.css', ':root { --brand: #12345678; }')
+        self.write('routes.ts', '''const route = "#abc", id = "#abcdef", path = "/panel#12345678";''')
+        self.write('page.tsx', '''const view = <>
+  <Button className={"focus:outline-none " +
+                     "focus-visible:ring-2"} aria-label="关闭"><CloseIcon /></Button>
+  <Button aria-labelledby={labelId}><IconClose /></Button>
+  <button><svg><path /></svg><span className="sr-only">打开目录</span></button>
+  <button>确认 <CheckIcon /></button>
+  <button><svg />确认<svg></svg></button>
+  <input style={{ outline: "none" }} className="focus-visible:ring-2" />
+  <button>{actionLabel}<CheckIcon /></button>
+  <tr className="min-h-10"><td className="h-10">内容</td></tr>
+  <a id="#abc" href="#123456" className="text-[var(--color-link)]">转到</a>
+  <input className="border-[var(--color-control-border)] placeholder:opacity-100" />
+  <div className="border-[var(--color-border)] backdrop-blur-none" />
+</>''')
+        self.assertEqual(self.audit()['findings'], [])
+
+    def test_css_and_utility_variants(self):
+        cases = [
+            ('a.less', 'textarea, select { border-color: var(--color-border) }', 'control-uses-decorative-border'),
+            ('b.vue', '<style>tr:nth-child(2) { height: 40px; }</style>', 'fixed-table-row-height'),
+            ('c.svelte', '<button class="active:scale-95">保存</button>', 'active-scale'),
+            ('d.html', '<button aria-label=" "><svg><path /></svg></button>', 'icon-button-no-label'),
+            ('e.jsx', '<input className="placeholder-opacity-50" />', 'placeholder-opacity'),
+            ('f.css', '.panel { -webkit-backdrop-filter: blur(4px); }', 'glassmorphism-backdrop'),
+            ('g.tsx', '<input className="outline-none focus-visible:ring-0" />', 'outline-none-no-focus'),
+            ('h.ts', "const style = { backgroundColor: '#12345678' };", 'raw-hex-color'),
+            ('i.js', "const style = { color: 'hsl(var(--foreground))' };", 'hsl-wrap-var'),
+            ('j.html', '<tr style="height: 40px">', 'fixed-table-row-height'),
+            ('k.tsx', '<input style={{ borderColor: "var(--color-border)" }} />', 'control-uses-decorative-border'),
+            ('l.tsx', '<span className="text-[#123456]" />', 'raw-hex-color'),
+            ('m.scss', '.btn { &:active { scale: .98; } }', 'active-scale'),
+            ('n.ts', 'export const buttonClasses = cn("rounded", "active:scale-95");', 'active-scale'),
+            ('o.tsx', '<tr style={{ height: 40 }} />', 'fixed-table-row-height'),
+            ('p.jsx', '<div style={{ backdropFilter: "blur(4px)" }} />', 'glassmorphism-backdrop'),
+            ('q.less', '@accent: #abc;', 'raw-hex-color'),
+        ]
+        for name, content, _ in cases:
+            self.write(name, content)
+        report = self.audit(status=1)
+        self.assertEqual([(f['path'], f['rule']) for f in report['findings']],
+                         [(name, rule) for name, _, rule in cases])
+
+    def test_aliases_and_unrelated_focus_indicators(self):
+        self.write('theme/tokens.css', ':root { --ink: #abc; --alias: var(--ink); --channels: 20 10% 30%; }')
+        self.write('style.css', '''.label { color: hsl(var(--alias)); }
+.label { color: hsl(var(--channels)); }
+button:focus { outline: none; }
+input:focus-visible { box-shadow: 0 0 0 2px var(--color-focus); }
+''')
+        report = self.audit(status=1)
+        self.assertEqual([(f['line'], f['rule']) for f in report['findings']],
+                         [(1, 'hsl-wrap-var'), (3, 'outline-none-no-focus')])
+
+    def test_suppressions_are_local_reasoned_comments(self):
+        self.write('a.css', '''.a { color: #abc; } /* frontend-standard-ignore: raw-hex-color (色板样本) */
+.b { color: #def; }
+.c { color: #abc; } /* frontend-standard-ignore: all () */
+/* frontend-standard-ignore: all (   ) */
+.d { color: #def; }
+/* frontend-standard-ignore: raw-hex-color (目录样本) */
+
+.e { color: #def; }
+''')
+        self.write('b.tsx', '''// frontend-standard-ignore: active-scale, raw-hex-color (样式预览)
+const a = <b className="active:scale-95 text-[#fff]" />;
+const b = <>
+  {/* frontend-standard-ignore: all (预览样本) */}
+  <Button><CloseIcon /></Button>
+</>;
+const note = "// frontend-standard-ignore: all (普通字符串)";
+const c = <span className="backdrop-blur" />;
+''')
+        self.write('c.html', '''<!-- frontend-standard-ignore: all (对照样例) -->
+<button><svg /></button>
+<input class="outline-none" /> <!-- frontend-standard-ignore: outline-none-no-focus -->
+''')
+        report = self.audit(status=1)
+        self.assertEqual(report['suppressedCount'], 6)
+        self.assertEqual([(f['path'], f['line']) for f in report['findings']],
+                         [('a.css', 3), ('a.css', 5), ('a.css', 8), ('b.tsx', 8), ('c.html', 3)])
+
+    def test_independent_controls_on_one_line(self):
+        self.write('actions.html', '<button><svg /></button><button><svg /></button>')
+        self.write('form.ts', 'const classes = clsx("focus:outline-none", "focus-visible:ring-2");')
+        report = self.audit(status=1)
+        self.assertEqual([(f['rule'], f['path'], f['line']) for f in report['findings']],
+                         [('icon-button-no-label', 'actions.html', 1)] * 2)
+
+    def test_pruning_and_supported_extensions(self):
+        for directory in ('.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.venv', 'venv',
+                          '__pycache__', 'coverage', 'docs/frontend-standard'):
+            self.write(directory + '/nested/bad.css', '.x { color: #bad; }')
+        for ext in ('svg', 'md', 'json', 'py'):
+            self.write('file.' + ext, '.x { color: #bad; }')
+        self.write('tokens.json', '{"ink":"#abc"}')
+        self.write('docs/guide.css', 'p { color: var(--color-text); }')
+        self.assertEqual(self.audit()['filesScanned'], 1)
+
+    def test_audit_read_only_and_errors(self):
+        file = self.write('sample.css', '.sample { color: #abcdef; }\n')
+        script = self.root / 'validate.py'
+        shutil.copyfile(ROOT / 'validate.py', script)
+        for name in REPORTS:
+            (self.root / name).write_bytes(b'stale')
+
+        def snapshot():
+            return {p.relative_to(self.root): (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in self.root.rglob('*') if p.is_file()}
+
+        before = snapshot()
+        report = self.audit(file, status=1)
+        self.assertEqual((report['filesScanned'], report['findings'][0]['path']), (1, file.name))
+        self.assertEqual(report['findings'], self.audit(status=1)['findings'])
+        default_root = subprocess.run([sys.executable, str(script), '--audit-src', 'app', '--json'],
+                                      cwd=self.root, capture_output=True, text=True, check=False)
+        self.assertEqual(default_root.returncode, 1, default_root.stderr)
+        self.assertEqual(report['findings'], json.loads(default_root.stdout)['findings'])
+        self.assertEqual(before, snapshot())
+        file.write_text('/* frontend-standard-ignore: all (色卡) */\n.x { color: #abc; }', encoding='utf-8')
+        before = snapshot()
+        self.assertEqual(self.audit(file)['suppressedCount'], 1)
+        for flags in [('--audit-src', str(self.root / 'missing')), ('--audit-src',), ('--json',)]:
+            result = validate(self.root, *flags)
+            self.assertEqual(result.returncode, 2)
+            self.assertTrue(result.stderr)
+            self.assertFalse(result.stdout)
+        self.assertEqual(before, snapshot())
+
+
 if __name__ == '__main__':
     unittest.main()
