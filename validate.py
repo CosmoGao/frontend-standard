@@ -437,13 +437,14 @@ COLOR_PROP = re.compile(r'(?:--[\w-]+|[\w-]*(?:color|background|border|shadow|ou
 FIXED_SIZE = re.compile(r'\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\b', re.I)
 HSL_VAR = re.compile(r'\bhsla?\(\s*var\(\s*(--[\w-]+)\s*\)\s*\)', re.I)
 TAG_START = re.compile(r'<([a-zA-Z][\w.:-]*)(?=[\s/>])')
+JS_TAG_START = re.compile(JS_STRING + '|' + TAG_START.pattern, re.S)
 ATTRIBUTE = re.compile(r'([:@\w.-]+)(?:\s*=\s*)?')
 BARE_ATTRIBUTE = re.compile(r"""[^\s"'<>={}]+""")
 QUOTED_VALUE = re.compile(QUOTED, re.S)
 BRACE_TOKEN = re.compile(JS_STRING + r'|[{}]', re.S)
 ICON = re.compile(r'<(svg|[\w.:-]*Icon|Icon[A-Z][\w.]*)\b(?:' + QUOTED + r'''|[^'"<>])*?(?:/>|>[\s\S]*?</\1\s*>)''')
-STYLE_TAG = re.compile(r'<style\b[^>]*>(.*?)</style\s*>', re.I | re.S)
-SCRIPT_TAG = re.compile(r'<script\b[^>]*>(.*?)</script\s*>', re.I | re.S)
+EMBEDDED = re.compile(r'<!--.*?(?:-->|$)|<(script|style)\b([^>]*)>(.*?)</\1\s*>', re.I | re.S)
+STYLED_TEMPLATE = re.compile(JS_STRING + r'|\bstyled(?:\.(\w+)|\(\s*[\w.]+\s*\))\s*\x60((?:\\.|[^\x60\\])*)\x60', re.S)
 
 
 def audit_paths(target):
@@ -471,8 +472,7 @@ def blank(match):
     return re.sub(r'[^\n]', ' ', match[0])
 
 
-def strip_comments(source, suffix, line_at):
-    ignores = defaultdict(set)
+def strip_comments(source, suffix, line_at, ignores, offset=0):
     comments = [r'/\*[\s\S]*?(?:\*/|$)', r'<!--[\s\S]*?(?:-->|$)']
     if suffix not in ('.css', '.html'):
         comments.append(r'(?<!:)//[^\n]*')
@@ -486,28 +486,36 @@ def strip_comments(source, suffix, line_at):
             if content.startswith(prefix):
                 content = content[len(prefix):].removesuffix(suffix)
                 break
-        for offset, line in enumerate(content.splitlines()):
+        for index, line in enumerate(content.splitlines()):
             directive = IGNORE.fullmatch(line.strip().lstrip('*').strip())
             if directive and directive[2].strip():
-                ignores[line_at(match.start()) + offset].update(key.strip() for key in directive[1].split(','))
+                ignores[line_at(offset + match.start()) + index].update(key.strip() for key in directive[1].split(','))
         return blank(match)
 
-    return tokens.sub(replace, source), ignores
+    return tokens.sub(replace, source)
 
 
-def opening_tags(source):
+def opening_tags(source, begin=0, limit=None, script=False):
     """逐属性读取开始标签，JSX 表达式中的引号、花括号和箭头不会提前结束标签。"""
-    cursor = 0
-    while start := TAG_START.search(source, cursor):
+    cursor = begin
+    limit = len(source) if limit is None else limit
+    pattern = JS_TAG_START if script else TAG_START
+    while start := pattern.search(source, cursor, limit):
+        if start[1] is None:
+            cursor = start.end()
+            continue
         pos = start.end()
         attrs = {}
-        while pos < len(source):
+        expressions = []
+        while pos < limit:
             if source[pos].isspace():
                 pos += 1
                 continue
             if source.startswith(('/>', '>'), pos):
                 pos += 2 if source[pos] == '/' else 1
                 yield start[1], start.start(), pos, attrs
+                for left, right in expressions:
+                    yield from opening_tags(source, left, right, script=True)
                 break
             name = ATTRIBUTE.match(source, pos)
             if name:
@@ -518,10 +526,12 @@ def opening_tags(source):
             value = pos
             if source.startswith('{', pos):
                 depth = 1
-                for token in BRACE_TOKEN.finditer(source, pos + 1):
+                for token in BRACE_TOKEN.finditer(source, pos + 1, limit):
                     depth += (token[0] == '{') - (token[0] == '}')
                     if not depth:
                         pos = token.end()
+                        if source.find('<', value + 1, pos - 1) >= 0:
+                            expressions.append((value + 1, pos - 1))
                         break
                 if depth:
                     break
@@ -561,43 +571,63 @@ def css_declarations(css, offset):
 
 
 def visible_outline(prop, value):
-    if prop in ('outline', 'outline-width', 'outline-style'):
-        return not re.search(r'(?:^|\s)(?:none|hidden|0(?:px)?|transparent)(?:\s|$)', value, re.I)
+    if prop in ('outline', 'outline-style'):
+        style = r'(?:^|\s)(?:auto|solid|dashed|dotted|double|groove|ridge|inset|outset)\b'
+        hidden = r'(?:^|\s)(?:none|hidden|0(?:px)?|transparent)(?=\s|!|$)'
+        return re.search(style, value, re.I) and not re.search(hidden, value, re.I)
     return prop == 'box-shadow' and not re.match(r'(?:none|initial|unset)\b', value, re.I)
 
 
-def focus_selector(stack, selector):
-    """将嵌套的 & 还原到控件，同时保留媒体查询等条件。"""
-    scope = tuple(part for part in stack[:-1] if part.startswith('@'))
-    for parent in reversed(stack[:-1]):
-        if not parent.startswith('@'):
-            selector = selector.replace('&', parent) if '&' in selector else parent + ' ' + selector
-    return scope, re.sub(r':focus(?:-visible)?\b', '', selector).strip()
+def resolved_selectors(stack):
+    """展开父选择器与 &，媒体查询留作焦点补偿的条件。"""
+    selectors = ['']
+    for part in stack:
+        if part.startswith('@'):
+            continue
+        children = [child.strip() for child in re.split(r',(?![^()]*\))', part)]
+        if len(children) > 1 and len(selectors) > 1:
+            # 保留父分支的匹配关系，避免多层选择器列表产生笛卡尔积。
+            selectors = [':is(' + ','.join(selectors) + ')']
+        selectors = [child.replace('&', parent) if '&' in child else (parent + ' ' + child).strip()
+                     for child in children for parent in selectors]
+    return selectors
+
+
+POINTER_ONLY = re.compile(r':not\(\s*:focus-visible\s*\)', re.I)
+
+
+def focus_key(selector):
+    return re.sub(r':focus(?:-visible)?\b', '', selector).strip()
 
 
 def examine_declarations(declarations, hit, definitions, class_focus=False):
     declarations = list(declarations)
+    selectors = {stack: resolved_selectors(stack) for stack in {d[0] for d in declarations}}
     focus = set()
     for stack, prop, value, _, _ in declarations:
         if visible_outline(prop, value):
-            for selector in stack[-1].split(','):
-                if ':focus-visible' in selector:
-                    focus.add(focus_selector(stack, selector.strip()))
+            for selector in selectors[stack]:
+                if ':focus-visible' in selector and not POINTER_ONLY.search(selector):
+                    scope = tuple(part for part in stack if part.startswith('@'))
+                    focus.add((scope, focus_key(selector)))
 
     for stack, prop, value, pos, value_pos in declarations:
         if prop.startswith('--'):
             definitions[prop].add(value.strip())
-        if COLOR_PROP.fullmatch(prop) or prop.startswith(('$', '@')):
+        if COLOR_PROP.fullmatch(prop) or prop.startswith(('$', '@')) or prop in ('filter', 'backdrop-filter'):
             paint = re.sub(CSS_URL + '|' + QUOTED, blank, value, flags=re.I)
+            for match in HSL_VAR.finditer(paint):
+                hit('hsl-wrap-var', value_pos + match.start(), match[1])
             for match in HEX.finditer(paint):
                 hit('raw-hex-color', value_pos + match.start())
         if prop in ('backdrop-filter', '-webkit-backdrop-filter') and re.search(r'\bblur\(', value, re.I):
             hit('glassmorphism-backdrop', pos)
-        for selector in stack[-1].split(','):
-            selector = selector.strip()
-            subject = re.split(r'\s+|[>+~]', selector)[-1]
-            if prop == 'outline' and re.match(r'(?:none|0(?:px)?)(?:\s|$)', value, re.I):
-                scope, base = focus_selector(stack, selector)
+        for selector in selectors[stack]:
+            subject = re.split(r'(?:\s+|[>+~])(?![^()]*\))', selector)[-1]
+            if (prop == 'outline' and re.match(r'(?:none|0(?:px)?)(?:\s|$)', value, re.I)
+                    and not POINTER_ONLY.search(subject)):
+                scope = tuple(part for part in stack if part.startswith('@'))
+                base = focus_key(selector)
                 if not class_focus and (scope, base) not in focus and (scope, '') not in focus:
                     hit('outline-none-no-focus', pos)
             if ':active' in subject and ((prop == 'scale' and value != 'none') or
@@ -605,9 +635,10 @@ def examine_declarations(declarations, hit, definitions, class_focus=False):
                 hit('active-scale', pos)
             if '::placeholder' in subject and prop == 'opacity' and not opaque(value):
                 hit('placeholder-opacity', pos)
-            if CONTROL.search(subject) and prop.startswith('border') and decorative(value):
+            candidates = re.sub(r':(?:is|where)\(|,', '.', subject)
+            if CONTROL.search(candidates) and prop.startswith('border') and decorative(value):
                 hit('control-uses-decorative-border', pos)
-            if ROW.search(subject) and prop == 'height' and (FIXED_SIZE.match(value) or value == 'var(--table-row-h)'):
+            if ROW.search(candidates) and prop == 'height' and (FIXED_SIZE.match(value) or value == 'var(--table-row-h)'):
                 hit('fixed-table-row-height', pos)
 
 
@@ -621,8 +652,11 @@ def decorative(value):
 
 def examine_classes(classes, pos, control, row, hit):
     words = list(re.finditer(r"""[^\s"'\x60{},]+""", classes))
-    indicator = r'(?:^|:)focus-visible:!?(?:outline|ring)(?:$|-(?!none\b|0\b|offset\b|transparent\b)[\w\[])'
-    focus = any(re.search(indicator, word[0]) for word in words)
+    # ring 的宽度会绘制焦点环；仅声明环色或间距不能恢复可见焦点。
+    size = r'(?:[1-9]\d*(?:\.\d+)?|0?\.\d*[1-9]\d*)'
+    width = rf'(?:{size}|\[(?:(?:length:)?{size}(?:px|rem|em)|length:var\(--[\w-]+\)|var\(--focus-width\))\])'
+    indicator = rf'(?:^|:)focus-visible:!?(?:ring(?:-{width})?|outline(?:-(?:solid|dashed|dotted|double))?)$'
+    focus = any(re.search(indicator, word[0].strip('()')) for word in words)
     for word in words:
         utility = word[0].strip('()')
         start = pos + word.start()
@@ -644,6 +678,8 @@ def examine_classes(classes, pos, control, row, hit):
             color = HEX.search(utility)
             if color:
                 hit('raw-hex-color', start + color.start())
+        for match in HSL_VAR.finditer(utility):
+            hit('hsl-wrap-var', start + match.start(), match[1])
     return focus
 
 
@@ -660,10 +696,11 @@ def object_styles(source, offset, selector):
         yield (selector,), name, value, offset + prop.start(1), offset + pos
 
 
-def examine_markup(source, hit, definitions):
+def examine_markup(source, hit, definitions, script=False):
     tags = []
-    for tag, start, end, attrs in opening_tags(source):
-        tags.append((start, end))
+    for tag, start, end, attrs in opening_tags(source, script=script):
+        if not tags or start >= tags[-1][1]:
+            tags.append((start, end))
         name = tag.lower()
         classes, class_pos = next((attrs[key] for key in ('className', 'class', ':class') if key in attrs), ('', end))
         role = attrs.get('role', ('',))[0]
@@ -679,8 +716,11 @@ def examine_markup(source, hit, definitions):
                 else:
                     declarations = object_styles(value, pos, selector)
                 examine_declarations(declarations, hit, definitions, class_focus)
-            elif attr.lower() in ('color', 'fill', 'stroke', 'bgcolor') and HEX.fullmatch(value.strip().strip("\"'")):
-                hit('raw-hex-color', pos + value.index('#'))
+            elif attr.lower() in ('color', 'fill', 'stroke', 'bgcolor'):
+                if HEX.fullmatch(value.strip().strip("\"'")):
+                    hit('raw-hex-color', pos + value.index('#'))
+                for match in HSL_VAR.finditer(value):
+                    hit('hsl-wrap-var', pos + match.start(), match[1])
         if name != 'button' or source[end-2:end] == '/>':
             continue
         if any(attrs.get(key, ('',))[0].strip().strip('"\'').strip() not in ('', 'null', 'undefined', 'false')
@@ -721,8 +761,20 @@ def full_color(variable, definitions):
     return found
 
 
-def examine_script(source, offset, hit, definitions):
+def examine_script(source, offset, hit, definitions, scan_styles):
+    def template(match):
+        if match[2] is None:
+            return match[0]
+        scan_styles(match[2], offset + match.start(2), '.css', match[1] or 'element')
+        return blank(match)
+
+    source = STYLED_TEMPLATE.sub(template, source)
     examine_declarations(object_styles(source, offset, 'element'), hit, definitions)
+    # JS 主题配置也可能直接把完整颜色赋给变量或调色板键。
+    assignment = r'''\b([\w$-]+)\s*[=:]\s*(["'\x60])\s*(''' + HSL_VAR.pattern + r''')\s*\2'''
+    for match in re.finditer(JS_STRING + '|' + assignment, source, re.I):
+        if match[1] and match[1] not in ('content', 'textContent', 'innerText', 'title', 'aria-label', 'label'):
+            hit('hsl-wrap-var', offset + match.start(3), match[4])
     literal = '(?:' + JS_STRING + ')'
     class_prefix = (r'\b(?:cn|clsx|cva|classNames|twMerge)\s*\(\s*|'
                     r'\b[\w$]*class(?:es|name|names)?\s*[:=]\s*')
@@ -739,7 +791,7 @@ def scan_source(path, display_path, definitions):
     def line_at(pos):
         return 1 + bisect_right(newlines, pos)
 
-    code, ignores = strip_comments(source, path.suffix.lower(), line_at)
+    ignores = defaultdict(set)
     hits = set()
 
     def hit(rule, pos, variable=''):
@@ -747,25 +799,45 @@ def scan_source(path, display_path, definitions):
             return
         hits.add((pos, rule, variable))
 
+    def scan_styles(body, offset, suffix, selector=None):
+        css = strip_comments(body, suffix, line_at, ignores, offset)
+        if selector:
+            prefix = selector + '{'
+            css = prefix + css + '}'
+            offset -= len(prefix)
+        examine_declarations(css_declarations(css, offset), hit, definitions)
+
+    def scan_script(body, offset):
+        js = strip_comments(body, '.js', line_at, ignores, offset)
+
+        def markup_hit(rule, pos, variable=''):
+            hit(rule, offset + pos, variable)
+
+        begin = 0
+        for start, end in examine_markup(js, markup_hit, definitions, script=True):
+            examine_script(js[begin:start], offset + begin, hit, definitions, scan_styles)
+            begin = end
+        examine_script(js[begin:], offset + begin, hit, definitions, scan_styles)
+
+    def embedded(match):
+        if match[1] is None:  # HTML 注释由标记层读取豁免。
+            return match[0]
+        offset = match.start(3)
+        if match[1].lower() == 'script':
+            scan_script(match[3], offset)
+        else:
+            dialect = re.search(r'''\blang\s*=\s*["']?(scss|less)\b''', match[2], re.I)
+            scan_styles(match[3], offset, '.' + dialect[1].lower() if dialect else '.css')
+        return blank(match)
+
     suffix = path.suffix.lower()
     if suffix in STYLE_EXT:
-        examine_declarations(css_declarations(code, 0), hit, definitions)
+        scan_styles(source, 0, suffix)
+    elif suffix in ('.js', '.ts', '.jsx', '.tsx'):
+        scan_script(source, 0)
     else:
-        for style in STYLE_TAG.finditer(code):
-            examine_declarations(css_declarations(style[1], style.start(1)), hit, definitions)
-        tags = examine_markup(code, hit, definitions)
-        if suffix in ('.js', '.ts', '.jsx', '.tsx'):
-            # 已解析的 JSX 属性自带控件与行的上下文，不作为独立 JS 对象再扫描。
-            begin = 0
-            for start, end in tags:
-                examine_script(code[begin:start], begin, hit, definitions)
-                begin = end
-            examine_script(code[begin:], begin, hit, definitions)
-        else:
-            for script in SCRIPT_TAG.finditer(code):
-                examine_script(script[1], script.start(1), hit, definitions)
-    for match in HSL_VAR.finditer(code):
-        hit('hsl-wrap-var', match.start(), match[1])
+        markup = EMBEDDED.sub(embedded, source)
+        examine_markup(strip_comments(markup, '.html', line_at, ignores), hit, definitions)
 
     for pos, rule, variable in sorted(hits):
         line = line_at(pos)

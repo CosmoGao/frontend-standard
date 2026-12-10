@@ -445,6 +445,68 @@ const c = <span className="backdrop-blur" />;
         self.assertEqual([(f['rule'], f['path'], f['line']) for f in report['findings']],
                          [('icon-button-no-label', 'actions.html', 1)] * 2)
 
+    def test_focus_resets_require_a_drawn_indicator(self):
+        cases = [
+            ('width.css', 'button:focus { outline: none }\nbutton:focus-visible { outline-width: 2px }', [1]),
+            ('color.html', '<button class="outline-none focus-visible:ring-red-500">保存</button>', [1]),
+            ('pointer.css', 'button:focus:not(:focus-visible) { outline: none }', []),
+            ('split.css', 'button:focus { outline: none }\n'
+             'button:focus-visible { outline-style: solid; outline-width: 2px }', []),
+            ('ring.html', '<button class="outline-none focus-visible:ring-[2px] focus-visible:ring-red-500" />', []),
+            ('descendant.css', 'button:not(:focus-visible) input:focus { outline: none }', [1]),
+        ]
+        for name, source, lines in cases:
+            with self.subTest(name=name):
+                report = self.audit(self.write(name, source), status=int(bool(lines)))
+                self.assertEqual([(f['rule'], f['line']) for f in report['findings']],
+                                 [('outline-none-no-focus', line) for line in lines])
+
+    def test_jsx_in_attribute_expressions(self):
+        path = self.write('panel.tsx', '''const view = <Layout side={<Panel footer={
+  <Button><CloseIcon /></Button>
+} />} note={'<button><CloseIcon /></button>'}
+  header={<button aria-label="关闭"><CloseIcon /></button>} />;
+const icon = <button><svg /></button>;
+''')
+        self.assertEqual([(f['rule'], f['line']) for f in self.audit(path, status=1)['findings']],
+                         [('icon-button-no-label', 2), ('icon-button-no-label', 5)])
+
+    def test_script_comments_in_html(self):
+        path = self.write('page.html', '''<script>
+// frontend-standard-ignore: raw-hex-color (色卡样本)
+const swatch = { color: "#abc" };
+const note = "// frontend-standard-ignore: all (普通字符串)";
+const accent = { color: "#def" };
+</script>
+<p>// frontend-standard-ignore: all (页面文字)</p>
+<input class="outline-none" />
+''')
+        report = self.audit(path, status=1)
+        self.assertEqual(report['suppressedCount'], 1)
+        self.assertEqual([(f['rule'], f['line']) for f in report['findings']],
+                         [('raw-hex-color', 5), ('outline-none-no-focus', 8)])
+
+    def test_nested_control_selector(self):
+        path = self.write('field.scss', '''input, textarea {
+  &:focus { border-color: var(--color-border) }
+  & + .divider { border-color: var(--color-border) }
+}''')
+        self.assertEqual([(f['rule'], f['line']) for f in self.audit(path, status=1)['findings']],
+                         [('control-uses-decorative-border', 2)])
+
+    def test_style_templates_and_display_text(self):
+        self.write('styles.tsx', 'const Label = styled.span`\n  color: #abc;\n`;\n'
+                   'const description = "styled.span`color: #fff;`";')
+        self.write('caption.css', '''.example::after {
+  content: "hsl(var(--color-text))";
+  color: hsl(var(--color-text));
+}''')
+        self.write('theme.ts', 'const caption = { title: "hsl(var(--color-text))" };\n'
+                   'const ink = "hsl(var(--color-text))";')
+        self.assertEqual([(f['path'], f['rule'], f['line']) for f in self.audit(status=1)['findings']],
+                         [('caption.css', 'hsl-wrap-var', 3), ('styles.tsx', 'raw-hex-color', 2),
+                          ('theme.ts', 'hsl-wrap-var', 2)])
+
     def test_pruning_and_supported_extensions(self):
         for directory in ('.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.venv', 'venv',
                           '__pycache__', 'coverage', 'docs/frontend-standard'):
