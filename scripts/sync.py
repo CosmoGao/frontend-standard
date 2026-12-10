@@ -178,18 +178,23 @@ def existing(path):
 
 
 def plan(args, root, dest, files):
+    agents = [] if args.no_agent_files else args.agent_file or ['AGENTS.md']
+    agent_paths = dict.fromkeys(map(relative, agents))
+    # 跳过受管块也要保护项目根规则，比较路径时兼容大小写不敏感的文件系统。
+    protected = {PureWindowsPath('AGENTS.md'), PureWindowsPath('CLAUDE.md'),
+                 *map(PureWindowsPath, agent_paths)}
     changes = {}
     for name, data in files.items():
         rel = dest / name
+        output = PureWindowsPath(rel)
+        if any(output == rule or rule in output.parents or output in rule.parents for rule in protected):
+            raise ValueError(f'规则文件与分发文件路径重叠：{rel}')
         changes[rel] = Change(rel, 'vendor', existing(local_path(root, rel)), data)
     body = rules(dest, files)
-    agents = [] if args.no_agent_files else args.agent_file or ['AGENTS.md']
-    for name in dict.fromkeys(map(relative, agents)):
+    for name in agent_paths:
         before = existing(local_path(root, name))
         if args.check and args.agent_file is None and before is None:
             continue
-        if name in changes:
-            raise ValueError(f'规则文件与分发文件路径重叠：{name}')
         changes[name] = Change(name, 'rules', before, merge_rules(name, before or b'', body))
     for name in changes:
         if not name.parts or name.parts[0] == LOCK or any(p in changes for p in name.parents):

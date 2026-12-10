@@ -182,6 +182,27 @@ class SyncTests(unittest.TestCase):
                 self.assertEqual(snapshot(self.target), before)
                 self.assertFalse(self.vendor.exists())
 
+    def test_distribution_cannot_overwrite_host_rules(self):
+        self.target.mkdir()
+        (self.target / 'AGENTS.md').write_bytes(b'project rules\r\n')
+        (self.target / 'CLAUDE.md').write_bytes(b'other rules')
+        before = snapshot(self.target)
+        root_mtime = self.target.stat().st_mtime_ns
+        for name, options in [('AGENTS.md', ['--no-agent-files']),
+                              ('AGENTS.md', ['--agent-file', 'CLAUDE.md']),
+                              ('CLAUDE.md', []), ('agents.md', ['--no-agent-files'])]:
+            self.files[name] = b'distribution rules'
+            self.write_source()
+            for mode in [[], ['--dry-run']]:
+                with self.subTest(name=name, options=options, mode=mode):
+                    result = self.cli('--dest', '.', *options, *mode, code=1)
+                    self.assertIn(name, ' '.join(result['errors']))
+                    self.assertEqual(result['files'], [])
+                    self.assertEqual({p.name for p in self.target.iterdir()}, {'AGENTS.md', 'CLAUDE.md'})
+                    self.assertEqual(snapshot(self.target), before)
+                    self.assertEqual(self.target.stat().st_mtime_ns, root_mtime)
+            del self.files[name]
+
     def test_source_integrity_and_conflicting_outputs(self):
         (self.source / 'tokens.css').write_bytes(b'bad')
         self.assertIn('SHA-256', ' '.join(self.cli(code=1)['errors']))
