@@ -1,4 +1,4 @@
-/* 前端与VI规范 v1.0：完整 sRGB HEX；不要套 hsl(var(...))。 */
+/* 前端与VI规范 v1.1：完整 sRGB HEX；不要套 hsl(var(...))。 */
 :root {
   --font-sans: system-ui, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, "IBM Plex Mono", "Noto Sans Mono CJK SC", "SFMono-Regular", Menlo, Consolas, monospace;
@@ -166,4 +166,13 @@
 /* 只提供变量，不给业务元素施加 reset。将 data-theme 设在 html 上。 */
 @media (prefers-reduced-motion: reduce) {
   :root { --duration-fast: 0ms; --duration-normal: 0ms; }
+}
+@media (prefers-contrast: more) {
+  :root, :root[data-theme="light"] {
+    --color-control-border: #475D73;
+    --focus-width: 3px;
+  }
+  :root[data-theme="dark"] {
+    --color-control-border: #B0C0D0;
+  }
 }

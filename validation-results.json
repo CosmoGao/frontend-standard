@@ -1,5 +1,5 @@
 {
-  "standardVersion": "1.0",
+  "standardVersion": "1.1",
   "method": "WCAG 2.x sRGB 相对亮度，线性化阈值0.04045；(L亮+0.05)/(L暗+0.05)；不透明组合；未四舍五入值用于判定",
   "scope": "计划中合法 token 组合，不检查 DOM、真实背景叠加、焦点几何、屏幕阅读器或整站合规",
   "contrastTests": 166,
