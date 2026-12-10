@@ -438,6 +438,13 @@ FIXED_SIZE = re.compile(r'\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\b', re.I)
 HSL_VAR = re.compile(r'\bhsla?\(\s*var\(\s*(--[\w-]+)\s*\)\s*\)', re.I)
 TAG_START = re.compile(r'<([a-zA-Z][\w.:-]*)(?=[\s/>])')
 JS_TAG_START = re.compile(JS_STRING + '|' + TAG_START.pattern, re.S)
+JSX_CLOSE = re.compile(r'</([\w.:-]*)\s*>')
+JSX_OPEN = TAG_START.pattern + r'|<>'
+JSX_TOKENS = {
+    'script': re.compile(JS_STRING + r'|//[^\n]*|/\*.*?(?:\*/|$)|' + JSX_OPEN + r'|[{}]', re.S),
+    'tag': re.compile(QUOTED + r'|/>|[>{]', re.S),
+    'text': re.compile(JSX_CLOSE.pattern + '|' + JSX_OPEN + r'|\{'),
+}
 ATTRIBUTE = re.compile(r'([:@\w.-]+)(?:\s*=\s*)?')
 BARE_ATTRIBUTE = re.compile(r"""[^\s"'<>={}]+""")
 QUOTED_VALUE = re.compile(QUOTED, re.S)
@@ -470,6 +477,42 @@ def audit_paths(target):
 def blank(match):
     """保留原始行列偏移。"""
     return re.sub(r'[^\n]', ' ', match[0])
+
+
+def mask_jsx_text(source):
+    """正文保留空白和可读文字的占位，脚本、属性和表达式保持原位。"""
+    closing = {match[1]: match.start() for match in JSX_CLOSE.finditer(source)}
+    if not closing:
+        return source
+    modes = ['script']
+    parts = []
+    cursor = copied = 0
+    while cursor < len(source):
+        mode = modes[-1]
+        match = JSX_TOKENS[mode].search(source, cursor)
+        end = match.start() if match else len(source)
+        if mode == 'text' and end > cursor:
+            parts.extend((source[copied:cursor], re.sub(r'\S', 'x', source[cursor:end])))
+            copied = end
+        if not match:
+            break
+        token = match[0]
+        if token.startswith('</') or token == '/>':
+            modes.pop()
+        elif token == '>':
+            modes[-1] = 'text'
+        elif token == '<>':
+            modes.append('text')
+        elif token.startswith('<') and (mode == 'text' or closing.get(token[1:], -1) >= match.end()):
+            # 脚本中的成对标签才引入正文。泛型和类型断言继续按脚本读取。
+            modes.append('tag')
+        elif token == '{' and len(modes) > 1:
+            modes.append('script')
+        elif token == '}' and len(modes) > 1:
+            modes.pop()
+        cursor = match.end()
+    parts.append(source[copied:])
+    return ''.join(parts)
 
 
 def strip_comments(source, suffix, line_at, ignores, offset=0):
@@ -771,10 +814,12 @@ def examine_script(source, offset, hit, definitions, scan_styles):
     source = STYLED_TEMPLATE.sub(template, source)
     examine_declarations(object_styles(source, offset, 'element'), hit, definitions)
     # JS 主题配置也可能直接把完整颜色赋给变量或调色板键。
-    assignment = r'''\b([\w$-]+)\s*[=:]\s*(["'\x60])\s*(''' + HSL_VAR.pattern + r''')\s*\2'''
-    for match in re.finditer(JS_STRING + '|' + assignment, source, re.I):
-        if match[1] and match[1] not in ('content', 'textContent', 'innerText', 'title', 'aria-label', 'label'):
-            hit('hsl-wrap-var', offset + match.start(3), match[4])
+    assignment = re.compile(r'''\s*[=:]\s*(["'\x60])\s*(''' + HSL_VAR.pattern + r''')\s*\1''', re.I)
+    for key in re.finditer(JS_STRING + r'|[\w$-]+', source):
+        match = assignment.match(source, key.end())
+        name = key[0].strip("\"'")
+        if match and name not in ('content', 'textContent', 'innerText', 'title', 'aria-label', 'label'):
+            hit('hsl-wrap-var', offset + match.start(2), match[3])
     literal = '(?:' + JS_STRING + ')'
     class_prefix = (r'\b(?:cn|clsx|cva|classNames|twMerge)\s*\(\s*|'
                     r'\b[\w$]*class(?:es|name|names)?\s*[:=]\s*')
@@ -808,7 +853,7 @@ def scan_source(path, display_path, definitions):
         examine_declarations(css_declarations(css, offset), hit, definitions)
 
     def scan_script(body, offset):
-        js = strip_comments(body, '.js', line_at, ignores, offset)
+        js = strip_comments(mask_jsx_text(body), '.js', line_at, ignores, offset)
 
         def markup_hit(rule, pos, variable=''):
             hit(rule, offset + pos, variable)

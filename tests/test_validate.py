@@ -471,6 +471,38 @@ const icon = <button><svg /></button>;
         self.assertEqual([(f['rule'], f['line']) for f in self.audit(path, status=1)['findings']],
                          [('icon-button-no-label', 2), ('icon-button-no-label', 5)])
 
+    def test_jsx_text_quotes_and_script_strings(self):
+        cases = [
+            ("export const Panel = <section>\n  <p>Don't forget to save.</p>\n"
+             "  <button><CloseIcon /></button>\n  <p>We'll keep the draft.</p>\n</section>;", [3]),
+            ("""const panel = <>"Close <button><CloseIcon /></button> now"</>;""", [1]),
+            ("""const panel = <Panel footer={<>Don't <button><CloseIcon /></button> forget</>} />;
+const example = "<button><CloseIcon /></button>";
+const label = <button><CloseIcon />We'll save</button>;""", [1]),
+            ("""const panel = <main>{'<button><CloseIcon /></button>'}
+  {enabled && <button><CloseIcon /></button>}
+</main>;""", [2]),
+        ]
+        for source, lines in cases:
+            with self.subTest(source=source):
+                report = self.audit(self.write('panel.tsx', source), status=1)
+                self.assertEqual([(f['rule'], f['line']) for f in report['findings']],
+                                 [('icon-button-no-label', line) for line in lines])
+
+    def test_quoted_palette_keys(self):
+        path = self.write('tailwind.config.ts', '''export default { theme: { extend: { colors: {
+  'primary-foreground': 'hsl(var(--color-text))',
+  "secondary-foreground": "hsla(var(--color-text-muted))",
+  primary: 'hsl(var(--color-bg))',
+  'foreground': 'var(--color-text)',
+} } } };
+const caption = {"title": "hsl(var(--color-text))"};
+const sample = "'primary-foreground': 'hsl(var(--color-text))'";
+''')
+        report = self.audit(path, status=1)
+        self.assertEqual([(f['rule'], f['line']) for f in report['findings']],
+                         [('hsl-wrap-var', 2), ('hsl-wrap-var', 3), ('hsl-wrap-var', 4)])
+
     def test_script_comments_in_html(self):
         path = self.write('page.html', '''<script>
 // frontend-standard-ignore: raw-hex-color (色卡样本)
