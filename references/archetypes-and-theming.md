@@ -305,30 +305,44 @@ python3 docs/frontend-standard/validate.py --brand project-brand.json --json
   <span>研报队列</span>
 </a>
 
-/* Good B：多层级列表/卡片（Master-Detail / 复杂表格行）—— 四层独立色阶 + 左侧 3px focus 指示条 */
-<li className="border-b border-border">
+/* Good B：多层级列表/卡片（Master-Detail / 复杂表格行）—— 完整四层独立色阶 + 左侧 3px focus 指示条
+ * 行容器 <li> 承担底部分隔线与选中背景；主选择 <button> 仅包含 phrasing content（<span>/<time>），
+ * 第 4 层行内动作按钮置于同级，避免非法 <button> 嵌套 <button> 或 <div>/<p>。
+ */
+<li
+  className={cn(
+    'flex items-start gap-2 border-b border-border border-s-[3px] px-3 py-2.5 transition-colors',
+    isSelected
+      ? 'bg-selected-bg border-s-focus'
+      : 'bg-surface border-s-transparent hover:bg-surface-hover active:bg-surface-active',
+  )}
+>
   <button
     type="button"
     aria-current={isSelected ? 'true' : undefined}
-    className={cn(
-      'w-full text-start px-3 py-2.5 border-s-[3px] transition-colors',
-      isSelected
-        ? 'bg-selected-bg border-s-focus'
-        : 'bg-surface border-s-transparent hover:bg-surface-hover active:bg-surface-active',
-    )}
+    className="min-w-0 flex-1 text-start focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
   >
-    <div className="flex items-center justify-between gap-2">
+    <span className="flex items-center justify-between gap-2">
       {/* 第 1 层：主标题保持 text */}
       <span className="font-medium text-text truncate">季度预算复核</span>
       {/* 第 3 层：状态徽标保持独立状态令牌，不被选中态染蓝 */}
-      <span className="inline-flex h-[22px] items-center rounded-[var(--radius-badge)] bg-warning-subtle px-2 text-xs font-medium text-warning-on-subtle">
+      <span className="inline-flex h-[22px] shrink-0 items-center rounded-[var(--radius-badge)] bg-warning-subtle px-2 text-xs font-medium text-warning-on-subtle">
         待处理
       </span>
-    </div>
+    </span>
     {/* 第 2 层：次要摘要与时间戳保持 text-muted */}
-    <p className="mt-1 text-sm text-text-muted line-clamp-2">
+    <span className="mt-1 block text-sm text-text-muted line-clamp-2">
       包含 3 条待确认差额项 · <time className="tabular-nums">14:20</time>
-    </p>
+    </span>
+  </button>
+
+  {/* 第 4 层：同级行内动作按钮（静默无框 ghost + 可访问名称；粗指针/触控环境扩展至 ≥44×44px） */}
+  <button
+    type="button"
+    aria-label="更多操作：季度预算复核"
+    className="inline-flex size-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border-0 bg-transparent text-text-muted hover:bg-surface-hover hover:text-text active:bg-surface-active focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+  >
+    <MoreHorizontal className="size-4" aria-hidden="true" />
   </button>
 </li>
 ```

@@ -152,7 +152,7 @@
 <Button size="icon"><Trash2 className="size-4" /></Button>
 
 /* Bad 2：Radix Trigger 未带 asChild 时自身渲染为 <button>，缺少名称 */
-<DialogTrigger><X className="size-4" /></DialogTrigger>
+<DialogTrigger><SlidersHorizontal className="size-4" /></DialogTrigger>
 <DropdownMenuTrigger><MoreHorizontal className="size-4" /></DropdownMenuTrigger>
 
 /* Bad 3：纯图标链接缺少可访问名称 */
@@ -164,8 +164,8 @@
 </Button>
 
 <DialogTrigger asChild>
-  <Button size="icon" aria-label="关闭详情弹窗">
-    <X className="size-4" aria-hidden="true" />
+  <Button size="icon" aria-label="打开筛选弹窗">
+    <SlidersHorizontal className="size-4" aria-hidden="true" />
   </Button>
 </DialogTrigger>
 
@@ -198,8 +198,8 @@
   height: 40px; /* frontend-standard-ignore: fixed-table-row-height (原生 tr 在两行中文样本中实测撑开至 62px，未裁切) */
 }
 
-/* Bad：空理由或放进普通字符串字面量，均不会被识别为有效豁免 */
-.bad-row { height: 40px; /* frontend-standard-ignore: fixed-table-row-height () */ }
+/* Bad：空理由或放进普通字符串字面量，均不会被识别为有效豁免，规则仍会被报出 */
+.table-row { height: 40px; /* frontend-standard-ignore: fixed-table-row-height () */ }
 ```
 
 ## 跨组件最终 DOM 复验步骤

@@ -37,9 +37,9 @@
 ### Good（写齐 What + Why + Fix，含双指标实测、条款号、定位与复测步骤）
 
 > - **[High] 深色主题下列表次要说明 APCA 感知对比度不足，且多层级选中行整卡被刷成 `selected-fg`**
->   - **What**：路由 `/reports`（`Editorial / Reading`，1440×900，深色主题），列表摘要文字计算色为 `#94A3B8` 对 `surface` `#131C2E`，实算 WCAG 5.79:1 但 **APCA 仅 `-51.0 Lc`**（低于 `≥60 Lc` 门槛）；选中当前项后，摘要与「待处理」徽标均继承 `selected-fg`（`#93C5FD`），失去四层主次与状态语义。
+>   - **What**：路由 `/reports`（`Editorial / Reading`，1440×900，深色主题），列表摘要文字计算色为 `#94A3B8` 对 `surface` `#131C2E`，实算 WCAG `6.64:1` 但 **APCA 仅 `-50.1 Lc`**（低于 `≥60 Lc` 门槛）；选中当前项后，摘要与「待处理」徽标均继承 `selected-fg`（`#93C5FD`），失去四层主次与状态语义。
 >   - **Why**：违反 `FRONTEND-SPEC.md` §3.1 与 §13（次要文字须同时满足 WCAG ≥4.5:1 且 APCA `|Lc| ≥ 60`；多层级列表选中须用低饱和 `selected-bg` + 起始侧 `2–3px` `focus` 指示条并保留四层独立色阶）。
->   - **Fix**：`src/components/ReportListItem.tsx:42-58` 改消费 `text-text-muted`（2.0 `#AEBFD6`，实算 `-66.2 Lc`），选中态移除外层 `text-selected-fg`，改为 `bg-selected-bg border-s-[3px] border-s-focus` 并保持标题 `text-text`、摘要 `text-text-muted` 与状态徽标独立令牌。复测：在深色 1440×900 与 390×844 下分别截未选/选中态并复核计算样式。
+>   - **Fix**：`src/components/ReportListItem.tsx:42-58` 改消费 `text-text-muted`（2.0 `#AEBFD6`，对 `surface` `#131C2E` 实算 WCAG `9.10:1`、APCA `-65.5 Lc`），选中态移除外层 `text-selected-fg`，改为 `bg-selected-bg border-s-[3px] border-s-focus` 并保持标题 `text-text`、摘要 `text-text-muted`、状态徽标独立令牌与同级行内动作按钮。复测：在深色 1440×900 与 390×844 下分别截未选/选中态并复核计算样式。
 > - **[Medium] 工具栏 `ghost` 筛选按钮悬停弹出实线框且按下存在 `scale(0.96)`**
 >   - **What**：`--audit-src` 命中 `src/components/Toolbar.tsx:27` `active-scale`；实机在浅/深 1440×900 悬停「筛选」按钮时边框由透明突变为 `1px solid var(--color-control-border)`，按下时按钮宽高由 `68×32px` 缩为 `65.3×30.7px`。
 >   - **Why**：违反 `FRONTEND-SPEC.md` §2.5、§4.2 与 §6（`ghost` 按钮悬停/按下严禁弹出实线边框；按钮 `:active` 禁止 `scale()`）。
