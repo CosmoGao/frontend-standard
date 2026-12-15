@@ -49,6 +49,41 @@ def distribution_manifest(root, update):
     return 0
 
 
+NEUTRAL_SURFACES = ('bg', 'surface', 'surface-subtle', 'surface-elevated', 'surface-hover', 'surface-active')
+CONTAINER_SURFACES = ('bg', 'surface', 'surface-subtle', 'surface-elevated')
+STATUSES = ('success', 'warning', 'danger', 'info')
+SOLID_FILLS = ('primary', 'primary-hover', 'primary-active', 'danger', 'danger-hover', 'danger-active',
+               'success', 'warning', 'info')
+HIGH_CONTRAST_BORDERS = ('control-border', 'control-border-hover', 'control-border-active')
+HEX_COLOR_RE = re.compile(r'#[0-9A-F]{6}(?:[0-9A-F]{2})?')
+OPAQUE_HEX_RE = re.compile(r'#[0-9A-F]{6}')
+BRAND_HEX_RE = re.compile(r'#[0-9A-Fa-f]{6}')
+BRAND_HEX8_RE = re.compile(r'#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?')
+BRAND_ROOT_SELECTOR = re.compile(r'^(?::root|html)$', re.I)
+BRAND_THEME_SELECTOR = re.compile(
+    r'^(?:(?::root|html))?\[\s*data-theme\s*=\s*(?:"(light|dark)"|\'(light|dark)\'|(light|dark))\s*\]$',
+    re.I,
+)
+
+# W3 APCA 0.0.98G-4g 常量（纯标准库实现，零第三方依赖）
+APCA_SRCO = 0.2126729
+APCA_SGCO = 0.7151522
+APCA_SBCO = 0.0721750
+APCA_MAIN_TRC = 2.4
+APCA_BLK_THRS = 0.022
+APCA_BLK_CLMP = 1.414
+APCA_DELTA_Y_MIN = 0.0005
+APCA_NORM_BG = 0.56
+APCA_NORM_TXT = 0.57
+APCA_REV_BG = 0.65
+APCA_REV_TXT = 0.62
+APCA_SCALE_BOW = 1.14
+APCA_SCALE_WOB = 1.14
+APCA_LO_CLIP = 0.1
+APCA_LO_BOW_OFFSET = 0.027
+APCA_LO_WOB_OFFSET = 0.027
+
+
 def luminance(color):
     channels = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
     linear = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
@@ -59,6 +94,31 @@ def luminance(color):
 def contrast(a, b):
     low, high = sorted((luminance(a), luminance(b)))
     return (high + .05) / (low + .05)
+
+
+def apca_luminance(color):
+    r, g, b = (int(color[i:i + 2], 16) / 255.0 for i in (1, 3, 5))
+    y = (r ** APCA_MAIN_TRC) * APCA_SRCO + (g ** APCA_MAIN_TRC) * APCA_SGCO + (b ** APCA_MAIN_TRC) * APCA_SBCO
+    if y < APCA_BLK_THRS:
+        y += (APCA_BLK_THRS - y) ** APCA_BLK_CLMP
+    return y
+
+
+def apca_contrast(fg, bg):
+    """计算 W3 APCA (0.0.98G-4g) 带符号 Lc 值（BoW 为正，WoB 为负）。"""
+    txt_y = apca_luminance(fg)
+    bg_y = apca_luminance(bg)
+    if abs(bg_y - txt_y) < APCA_DELTA_Y_MIN:
+        return 0.0
+    if bg_y > txt_y:
+        sapc = (bg_y ** APCA_NORM_BG - txt_y ** APCA_NORM_TXT) * APCA_SCALE_BOW
+        if sapc < APCA_LO_CLIP:
+            return 0.0
+        return (sapc - APCA_LO_BOW_OFFSET) * 100.0
+    sapc = (bg_y ** APCA_REV_BG - txt_y ** APCA_REV_TXT) * APCA_SCALE_WOB
+    if sapc > -APCA_LO_CLIP:
+        return 0.0
+    return (sapc + APCA_LO_WOB_OFFSET) * 100.0
 
 
 def css_blocks(css):
@@ -109,35 +169,128 @@ def base_values(blocks, theme=None):
     return values, theme_colors
 
 
-def contrast_rows(theme, colors):
+def themed_variable_names(blocks, theme, prefix):
+    """提取显式主题选择器下以指定前缀开头的自定义属性名集合。"""
+    theme_selectors = {f':root[data-theme={value}]' for value in (theme, f'"{theme}"', f"'{theme}'")}
+    statements = r'''(?:[^;"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+'''
+    names = set()
+    for selectors, body in blocks:
+        if theme_selectors.isdisjoint(selectors):
+            continue
+        for statement in re.findall(statements, body):
+            name, colon, _ = statement.strip().partition(':')
+            name = name.rstrip()
+            if colon and name.startswith(prefix):
+                names.add(name)
+    return names
+
+
+def normalize_media_query(selector):
+    match = re.fullmatch(r'@media\s*\(\s*([^()]+?)\s*\)', selector.strip(), re.I)
+    if not match:
+        return None
+    condition = re.sub(r'\s+', ' ', match[1].strip()).lower()
+    return re.sub(r'\s*:\s*', ': ', condition)
+
+
+def media_blocks(blocks):
+    grouped = defaultdict(list)
+    for selectors, body in blocks:
+        if len(selectors) == 1:
+            query = normalize_media_query(selectors[0])
+            if query:
+                grouped[query].extend(css_blocks(body))
+    return grouped
+
+
+def split_theme_tokens(theme_map):
+    colors = {k: v for k, v in theme_map.items() if not k.startswith('shadow-')}
+    shadows = {k: v for k, v in theme_map.items() if k.startswith('shadow-')}
+    return colors, shadows
+
+
+def contrast_rows(theme, colors, more_colors=None):
     rows = []
 
-    def pair(fg, bg, minimum, purpose):
-        ratio = contrast(colors[fg], colors[bg])
-        rows.append({'theme': theme, 'foreground': fg, 'background': bg,
-                     'fg': colors[fg], 'bg': colors[bg], 'ratio': round(ratio, 4),
-                     'required': minimum, 'purpose': purpose, 'pass': ratio + 1e-10 >= minimum})
+    def pair(fg, bg, minimum, apca_minimum, purpose, mode='default', palette=colors):
+        ratio = contrast(palette[fg], palette[bg])
+        lc = apca_contrast(palette[fg], palette[bg])
+        wcag_pass = ratio + 1e-10 >= minimum
+        apca_pass = True if apca_minimum is None else (abs(lc) + 1e-10 >= apca_minimum)
+        rows.append({
+            'theme': theme,
+            'mode': mode,
+            'foreground': fg,
+            'background': bg,
+            'fg': palette[fg],
+            'bg': palette[bg],
+            'ratio': round(ratio, 4),
+            'required': minimum,
+            'apcaLc': round(lc, 2),
+            'apcaRequired': apca_minimum,
+            'wcagPass': wcag_pass,
+            'apcaPass': apca_pass,
+            'purpose': purpose,
+            'pass': wcag_pass and apca_pass,
+        })
 
-    statuses = ['success', 'warning', 'danger', 'info']
-    for bg in ['bg', 'surface', 'surface-hover', 'surface-active']:
-        for fg in ['text', 'text-muted', 'link', 'link-hover', 'link-active']:
-            pair(fg, bg, 4.5, '正文/次要文字/链接')
-        for status in statuses:
-            pair(status + '-text', bg, 4.5, '状态说明/错误文字')
-        for fg in ['control-border', 'control-border-hover', 'control-border-active', 'focus', 'danger-text']:
-            pair(fg, bg, 3, '必要轮廓/焦点/错误轮廓')
-    pair('selected-fg', 'selected-bg', 4.5, '当前项文字/图标')
-    for bg in ['primary', 'primary-hover', 'primary-active']:
-        pair('primary-fg', bg, 4.5, '主按钮标签')
-    for bg in ['danger', 'danger-hover', 'danger-active']:
-        pair('danger-fg', bg, 4.5, '危险按钮标签')
-    for status in statuses:
-        pair(status + '-fg', status, 4.5, '实心状态标签')
-        pair(status + '-on-subtle', status + '-subtle', 4.5, '浅底状态标签')
+    for bg in NEUTRAL_SURFACES:
+        pair('text', bg, 4.5, 75, '常规正文')
+        for fg in ('text-muted', 'link', 'link-hover', 'link-active'):
+            pair(fg, bg, 4.5, 60, '次要文字/链接')
+        pair('text-placeholder', bg, 4.5, 45, '占位文字')
+        for status in STATUSES:
+            pair(status + '-text', bg, 4.5, 60, '状态说明/错误文字')
+        for fg in ('control-border', 'control-border-hover', 'control-border-active', 'focus', 'danger-border'):
+            pair(fg, bg, 3, None, '必要轮廓/焦点/错误边界')
+    pair('selected-fg', 'selected-bg', 4.5, 60, '当前项文字/图标')
+    pair('text', 'selected-bg', 4.5, 75, '选中容器常规正文')
+    pair('text-muted', 'selected-bg', 4.5, 60, '选中容器次要文字')
+    pair('focus', 'selected-bg', 3, None, '选中容器指示条/焦点')
+    pair('text', 'code-bg', 4.5, 75, '代码容器常规正文')
+    pair('text-muted', 'code-bg', 4.5, 60, '代码容器次要文字')
+    pair('text', 'ai-subtle', 4.5, 75, 'AI 草稿容器常规正文')
+    pair('ai-text', 'ai-subtle', 4.5, 60, 'AI 来源徽标与标头文字')
+    pair('text-muted', 'ai-subtle', 4.5, 60, 'AI 草稿容器次要文字')
+    for bg in ('primary', 'primary-hover', 'primary-active'):
+        pair('primary-fg', bg, 4.5, 60, '主按钮标签')
+    for bg in ('danger', 'danger-hover', 'danger-active'):
+        pair('danger-fg', bg, 4.5, 60, '危险按钮标签')
+    for status in STATUSES:
+        pair(status + '-fg', status, 4.5, 60, '实心状态标签')
+        pair(status + '-on-subtle', status + '-subtle', 4.5, 60, '浅底状态标签')
+    for bg in CONTAINER_SURFACES:
+        for fg in SOLID_FILLS:
+            pair(fg, bg, 3, None, '实心按钮/状态块对表面轮廓')
     for i in range(1, 7):
-        for bg in ['bg', 'surface']:
-            pair(f'chart-{i}', bg, 3, '图表必要图形；不代表类别间对比')
+        for bg in CONTAINER_SURFACES:
+            pair(f'chart-{i}', bg, 3, None, '图表必要图形；不代表类别间对比')
+    if more_colors is not None:
+        for bg in NEUTRAL_SURFACES:
+            for fg in HIGH_CONTRAST_BORDERS:
+                pair(fg, bg, 4.5, None, '高对比必要控件轮廓', mode='prefers-contrast: more', palette=more_colors)
     return rows
+
+
+def check_high_contrast_monotonicity(theme, base_colors, more_colors, check):
+    for bg in NEUTRAL_SURFACES:
+        bg_hex = more_colors[bg]
+        base_cb = contrast(base_colors['control-border'], base_colors[bg])
+        more_cb = contrast(more_colors['control-border'], bg_hex)
+        more_hover = contrast(more_colors['control-border-hover'], bg_hex)
+        more_active = contrast(more_colors['control-border-active'], bg_hex)
+        check(f'{theme} 高对比 {bg}: control-border > 基线', more_cb > base_cb)
+        check(f'{theme} 高对比 {bg}: control-border-hover > control-border', more_hover > more_cb)
+        check(f'{theme} 高对比 {bg}: control-border-active > control-border-hover', more_active > more_hover)
+
+
+def expected_media_css(entry, theme):
+    result = {f'--{k}': v for k, v in entry.get('shared', {}).items()}
+    theme_map = entry.get('themes', {}).get(theme, {})
+    for key, value in theme_map.items():
+        css_name = f'--{key}' if key.startswith('shadow-') else f'--color-{key}'
+        result[css_name] = value
+    return result
 
 
 def check_tokens(data, css, spec, check):
@@ -148,22 +301,87 @@ def check_tokens(data, css, spec, check):
     blocks = list(css_blocks(css))
     root_values, _ = base_values(blocks)
     shared_scopes = [root_values]
-    for theme, colors in themes.items():
+    theme_color_maps = {}
+    for theme, theme_tokens in themes.items():
+        color_tokens, shadow_tokens = split_theme_tokens(theme_tokens)
+        theme_color_maps[theme] = color_tokens
         values, theme_colors = base_values(blocks, theme)
+        theme_shadows = themed_variable_names(blocks, theme, '--shadow-')
         shared_scopes.append(values)
-        found = {name[len('--color-'):]: values[name] for name in theme_colors}
-        check(f'{theme}: CSS 颜色与 JSON 完全一致', found == colors)
-        for key, value in colors.items():
-            check(f'{theme}.{key} 为 HEX/HEX8', re.fullmatch(r'#[0-9A-F]{6}(?:[0-9A-F]{2})?', value))
+        found_colors = {name[len('--color-'):]: values[name] for name in theme_colors}
+        found_shadows = {name[2:]: values[name] for name in theme_shadows}
+        effective_shadows = {name[2:]: val for name, val in values.items() if name.startswith('--shadow-')}
+        check(f'{theme}: CSS 颜色与 JSON 完全一致', found_colors == color_tokens)
+        check(f'{theme}: CSS 阴影与 JSON 完全一致',
+              found_shadows == shadow_tokens and effective_shadows == shadow_tokens)
+        if theme == 'light':
+            check('light: 默认 :root 颜色与阴影与 light 一致',
+                  all(root_values.get('--color-' + k) == v for k, v in color_tokens.items())
+                  and all(root_values.get('--' + k) == v for k, v in shadow_tokens.items()))
+        for key, value in color_tokens.items():
+            check(f'{theme}.{key} 为 HEX/HEX8', isinstance(value, str) and HEX_COLOR_RE.fullmatch(value))
             if theme == 'light':
                 check(f'{key} 主规范颜色表一致', f'| `{key}` | `{value}` | `{themes["dark"].get(key)}` |' in spec)
-        rows.extend(contrast_rows(theme, colors))
+        for key, value in shadow_tokens.items():
+            check(f'{theme}.{key} 为非空阴影字符串', isinstance(value, str) and bool(value.strip()))
+            if theme == 'light':
+                check(f'{key} 主规范阴影表一致', f'| `{key}` | `{value}` | `{themes["dark"].get(key)}` |' in spec)
+
+    media_data = data.get('media')
+    check('tokens.json 包含 media 偏好真源', isinstance(media_data, dict))
+    media_data = media_data if isinstance(media_data, dict) else {}
+    for required_query in ('prefers-reduced-motion: reduce', 'prefers-contrast: more'):
+        check(f'media 包含 {required_query}', required_query in media_data and isinstance(media_data[required_query], dict))
+
+    css_media = media_blocks(blocks)
+    managed_queries = set(media_data) | {q for q in css_media if q.startswith('prefers-')}
+    for query in sorted(managed_queries):
+        in_json = query in media_data and isinstance(media_data[query], dict)
+        in_css = query in css_media
+        check(f'media({query}) JSON 与 CSS 双向存在', in_json and in_css)
+        if not (in_json and in_css):
+            continue
+        entry = media_data[query]
+        shared_over = entry.get('shared', {})
+        themes_over = entry.get('themes', {})
+        check(f'media({query}) shared 键均属于基线 shared',
+              isinstance(shared_over, dict) and set(shared_over).issubset(data['shared']))
+        check(f'media({query}) themes 结构有效',
+              isinstance(themes_over, dict) and set(themes_over).issubset({'light', 'dark'}))
+        if isinstance(themes_over, dict):
+            for theme, overrides in themes_over.items():
+                if theme not in themes or not isinstance(overrides, dict):
+                    check(f'media({query}).{theme} 为合法对象', False)
+                    continue
+                check(f'media({query}).{theme} 键均属于基线主题', set(overrides).issubset(themes[theme]))
+                for key, value in overrides.items():
+                    if not key.startswith('shadow-'):
+                        check(f'media({query}).{theme}.{key} 为 HEX/HEX8',
+                              isinstance(value, str) and HEX_COLOR_RE.fullmatch(value))
+        inner = css_media[query]
+        eff_root, _ = base_values(inner, None)
+        eff_light, _ = base_values(inner, 'light')
+        eff_dark, _ = base_values(inner, 'dark')
+        exp_light = expected_media_css(entry, 'light')
+        exp_dark = expected_media_css(entry, 'dark')
+        check(f'media({query}) CSS 与 JSON 双向完全一致',
+              eff_root == exp_light and eff_light == exp_light and eff_dark == exp_dark)
+
+    more_entry = media_data.get('prefers-contrast: more', {}) if isinstance(media_data.get('prefers-contrast: more'), dict) else {}
+    more_themes = more_entry.get('themes', {}) if isinstance(more_entry.get('themes'), dict) else {}
+    for theme in ('light', 'dark'):
+        base_colors = theme_color_maps[theme]
+        more_over = more_themes.get(theme, {}) if isinstance(more_themes.get(theme), dict) else {}
+        more_colors = {**base_colors, **{k: v for k, v in more_over.items() if not k.startswith('shadow-')}}
+        rows.extend(contrast_rows(theme, base_colors, more_colors))
+        check_high_contrast_monotonicity(theme, base_colors, more_colors, check)
+
     for key, value in data['shared'].items():
         check(f'共享 {key} CSS/JSON一致', all(scope.get('--' + key) == value for scope in shared_scopes))
         check(f'共享 {key} 文档/JSON一致', f'| `{key}` | `{value}` |' in spec)
     sizes = {'control-h': '36px', 'control-h-compact': '32px', 'control-h-touch': '44px',
              'table-row-h': '40px', 'radius-control': '8px', 'radius-card': '12px',
-             'font-size-body': '14px', 'line-height-body': '22px', 'font-size-mobile': '16px'}
+             'font-size-body': '0.875rem', 'line-height-body': '1.5714', 'font-size-mobile': '1rem'}
     for key, value in sizes.items():
         check(f'基线尺寸 {key}', data['shared'].get(key) == value)
     return rows
@@ -376,15 +594,24 @@ def validate(root, vendor, write):
 
     report = {
         'standardVersion': version,
-        'method': 'WCAG 2.x sRGB 相对亮度，线性化阈值0.04045；(L亮+0.05)/(L暗+0.05)；不透明组合；未四舍五入值用于判定',
-        'scope': '计划中合法 token 组合，不检查 DOM、真实背景叠加、焦点几何、屏幕阅读器或整站合规',
+        'method': (
+            'WCAG 2.x sRGB 相对亮度（线性化阈值0.04045，(L亮+0.05)/(L暗+0.05)）与 '
+            'W3 APCA (0.0.98G-4g) 双指标校验；不透明组合；未四舍五入值用于判定'
+        ),
+        'scope': '计划中合法 token 组合（含 prefers-contrast: more 高对比覆盖），不检查 DOM、真实背景叠加、焦点几何、屏幕阅读器或整站合规',
         'contrastTests': len(rows),
         'contrastPass': sum(row['pass'] for row in rows),
         'structuralChecks': len(checks),
         'structuralPass': sum(item['pass'] for item in checks),
         'results': rows,
         'checks': checks,
-        'exclusions': ['真正禁用控件 disabled-*','仅装饰 border','遮罩 overlay 与其下方任意图片','图表任意两类颜色之间','产品后续自定义品牌资源/覆盖'],
+        'exclusions': [
+            '真正禁用控件 disabled-*',
+            '仅装饰 border / code-border / ai-border',
+            '遮罩 overlay 与其下方任意图片',
+            '图表任意两类颜色之间',
+            '产品后续自定义品牌资源/覆盖（需另行运行 --brand 校验）',
+        ],
     }
     failed = [item for item in rows + checks if not item['pass']]
     if write:
@@ -402,45 +629,295 @@ def validate(root, vendor, write):
 
 def markdown_report(data, report):
     version, date = data['meta']['version'], data['meta']['date']
+    results = report['results']
+    default_text_min = min(r['ratio'] for r in results if r['mode'] == 'default' and r['required'] == 4.5)
+    default_ui_min = min(r['ratio'] for r in results if r['mode'] == 'default' and r['required'] == 3)
+    more_min = min(r['ratio'] for r in results if r['mode'] == 'prefers-contrast: more')
+    apca_body_min = min(abs(r['apcaLc']) for r in results if r['apcaRequired'] == 75)
+    apca_ui_min = min(abs(r['apcaLc']) for r in results if r['apcaRequired'] == 60)
+    apca_placeholder_min = min(abs(r['apcaLc']) for r in results if r['apcaRequired'] == 45)
     md = f'''# 颜色与文件一致性校验结果
 
 版本{version} · {date}（Asia/Shanghai，UTC+8）
 
 复现：`python3 validate.py`（Python 3 标准库，无第三方依赖）。
 
-- 颜色组合：{report['contrastPass']}/{report["contrastTests"]} 通过。
+- 颜色组合：{report['contrastPass']}/{report["contrastTests"]} 通过（含 default 与 prefers-contrast: more）。
 - 结构与一致性断言：{report['structuralPass']}/{report["structuralChecks"]} 通过。
-- 最小文字组合：{min(r['ratio'] for r in report["results"] if r['required']==4.5):.4f}:1；最小非文本组合：{min(r['ratio'] for r in report["results"] if r['required']==3):.4f}:1。
+- WCAG 2.x 实测下限：默认文字 {default_text_min:.4f}:1（≥4.5:1）；默认非文本 {default_ui_min:.4f}:1（≥3:1）；高对比轮廓 {more_min:.4f}:1（≥4.5:1）。
+- W3 APCA (`0.0.98G-4g`) 实测 `|Lc|` 下限：常规正文 {apca_body_min:.1f} Lc（≥75）；次要/链接/按钮/标签 {apca_ui_min:.1f} Lc（≥60）；占位文字 {apca_placeholder_min:.1f} Lc（≥45）。
 - 方法：{report['method']}。
 - 范围：{report['scope']}。不宣称整站无障碍认证。
 
-## 必要轮廓修订与主要组合
+## 光学色板 2.0 关键组合双指标实算
 
-| 主题 | 组合 | 计算值 | 门槛 | 结果 |
-|---|---|---|---|---|
+| 主题 | 模式 | 组合 | WCAG 2.x | APCA Lc | 门槛（WCAG / APCA） | 结果 |
+|---|---|---|---|---|---|---|
 '''
-    combinations = [('border', 'surface'), ('control-border', 'surface'), ('control-border', 'bg'),
-                    ('text', 'bg'), ('text-muted', 'surface-active'), ('primary-fg', 'primary'),
-                    ('selected-fg', 'selected-bg'), ('focus', 'surface')]
-    for theme in ['light', 'dark']:
-        colors = data['themes'][theme]
-        for fg, bg in combinations:
-            ratio = contrast(colors[fg], colors[bg])
-            minimum = 3 if fg in ['border', 'control-border', 'focus'] else 4.5
-            result = '通过' if ratio >= minimum else '失败'
-            if fg == 'border':
-                result = '装饰线，不充当必要轮廓'
-            md += f'| {theme} | {fg} / {bg} | {ratio:.4f}:1 | {minimum}:1 | {result} |\n'
+    key_combinations = [
+        ('border', 'surface', 3, None, 'default'),
+        ('control-border', 'surface', 3, None, 'default'),
+        ('control-border', 'surface-active', 3, None, 'default'),
+        ('control-border-hover', 'surface', 3, None, 'default'),
+        ('danger-border', 'surface', 3, None, 'default'),
+        ('text', 'surface', 4.5, 75, 'default'),
+        ('text', 'surface-active', 4.5, 75, 'default'),
+        ('text-muted', 'surface-active', 4.5, 60, 'default'),
+        ('text-placeholder', 'surface-active', 4.5, 45, 'default'),
+        ('link', 'surface-active', 4.5, 60, 'default'),
+        ('primary-fg', 'primary', 4.5, 60, 'default'),
+        ('primary', 'surface-elevated', 3, None, 'default'),
+        ('danger-fg', 'danger', 4.5, 60, 'default'),
+        ('danger', 'surface-elevated', 3, None, 'default'),
+        ('selected-fg', 'selected-bg', 4.5, 60, 'default'),
+        ('text', 'selected-bg', 4.5, 75, 'default'),
+        ('text-muted', 'selected-bg', 4.5, 60, 'default'),
+        ('ai-text', 'ai-subtle', 4.5, 60, 'default'),
+        ('text', 'code-bg', 4.5, 75, 'default'),
+        ('focus', 'surface', 3, None, 'default'),
+        ('control-border', 'surface', 4.5, None, 'prefers-contrast: more'),
+        ('control-border-hover', 'surface', 4.5, None, 'prefers-contrast: more'),
+        ('control-border-active', 'surface', 4.5, None, 'prefers-contrast: more'),
+    ]
+    more_themes = data.get('media', {}).get('prefers-contrast: more', {}).get('themes', {})
+    for theme in ('light', 'dark'):
+        base_colors, _ = split_theme_tokens(data['themes'][theme])
+        more_colors = {**base_colors, **more_themes.get(theme, {})}
+        for fg, bg, minimum, apca_min, mode in key_combinations:
+            palette = more_colors if mode == 'prefers-contrast: more' else base_colors
+            ratio = contrast(palette[fg], palette[bg])
+            lc = apca_contrast(palette[fg], palette[bg])
+            apca_label = f'≥{apca_min}' if apca_min is not None else '观测'
+            passed = (ratio + 1e-10 >= minimum) and (apca_min is None or abs(lc) + 1e-10 >= apca_min)
+            result = '装饰线，不充当必要轮廓' if fg == 'border' else ('通过' if passed else '失败')
+            md += f'| {theme} | {mode} | {fg} / {bg} | {ratio:.4f}:1 | {lc:+.1f} Lc | ≥{minimum}:1 / {apca_label} | {result} |\n'
     md += '''
-## 修订说明
+## 2.0 修订说明
 
-装饰 border 沿用色值，在白色/暗表面上不足3:1；保留其分割用途，新增 control-border 用于必要控件边界。深色实心按钮采用该轮廓与周围中性背景区分；焦点环以2px背景间隙隔离。完整状态值已显式定义，placeholder不叠加透明度。状态正文用独立 *-text，避免把暗色填色当文字。浅色active表面由初次候选#E2E8F0修正为#EDF2F7：默认链接由4.1926:1提高到4.5889:1，成功说明由4.3917:1提高到4.8068:1。
+1. 光学色板精修：将 `control-border` 收敛至浅 `3.85:1` / 深 `3.87:1` 甜区（对 `surface-active` 仍 ≥3.0:1），将高对比留给 `hover` 与 `prefers-contrast: more`（三态严格单调递增、零色相漂移）。
+2. 深色表面阶与按钮极性统一：深色表面建立 `bg #0B1120 → surface #131C2E → surface-elevated #1A263D` 三级景深，拉大 `surface-hover → surface-active` 亮度步进；深色实心主/危/成功/信息按钮统一纯白文字且对 `surface` 与 `surface-elevated` 均满足非文本 ≥3.0:1（免灰边补丁），深色悬停统一朝提亮方向演进。
+3. 语义令牌与单一真源扩展：100% 保留 v1.1 全部 52 个颜色键与共享键，新增 11 个语义色（`surface-subtle`、`surface-elevated`、`text-placeholder`、`danger-border`、`code-bg/border`、`skeleton-bg/highlight`、`ai-subtle/border/text`）、分主题阴影（`shadow-card/sm/overlay`）、4 个动效令牌与 `media` 偏好真源；`font-mono` 修正字体栈顺序，字号/行高升级为 `rem` 与无单位数值。
+4. 双指标与品牌覆写校验：升级为 WCAG 2.x + W3 APCA (`0.0.98G-4g`) 双指标引擎（382 组含 `prefers-contrast: more`），并新增 `python3 validate.py --brand <path>` 支持对自定义覆写 CSS/JSON 执行只读全套校验。
 
 ## 校验边界
 
-禁用项为规范例外，不作为通过组合；装饰分割线、遮罩叠加、品牌覆盖和图表色两两对比不被泛化认证。实际组件仍需检查可见轮廓、字号、层叠、键盘和读屏。全部合法组合实数和每项文件断言见 validation-results.json。
+禁用项为规范例外，不作为通过组合；装饰分割线（`border` / `code-border` / `ai-border`）、遮罩叠加、图表色两两对比不被泛化认证。项目品牌覆盖须使用 `python3 validate.py --brand <path>` 单独实算。实际组件仍需检查可见轮廓、字号、层叠、键盘和读屏。全部合法组合实数和每项文件断言见 validation-results.json。
 '''
     return md
+
+
+def _check_balanced_css(css):
+    if re.search(r'/\*(?![\s\S]*?\*/)', css):
+        raise ValueError('品牌 CSS 存在未闭合的注释')
+    stripped = re.sub(r'/\*[\s\S]*?\*/', '', css)
+    depth = 0
+    pos = 0
+    for token in re.finditer(r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{};]""", stripped):
+        ch = token[0]
+        if ch == '{':
+            if depth == 0 and not stripped[pos:token.start()].strip():
+                raise ValueError('品牌 CSS 存在空选择器')
+            depth += 1
+        elif ch == '}':
+            depth -= 1
+            if depth < 0:
+                raise ValueError('品牌 CSS 花括号不匹配')
+            if depth == 0:
+                pos = token.end()
+        elif ch == ';' and depth == 0:
+            stmt = stripped[pos:token.start()].strip()
+            if stmt and not stmt.startswith('@'):
+                raise ValueError('品牌 CSS 存在未包裹在规则块中的声明')
+            pos = token.end()
+    if depth != 0:
+        raise ValueError('品牌 CSS 花括号未闭合')
+    if stripped[pos:].strip():
+        raise ValueError('品牌 CSS 存在无效顶层语法')
+    return stripped
+
+
+def _brand_selector_target(selector):
+    clean = selector.strip()
+    if BRAND_ROOT_SELECTOR.fullmatch(clean):
+        spec = (1, 0) if clean.lower() == ':root' else (0, 1)
+        return 'light', False, spec
+    matched = BRAND_THEME_SELECTOR.fullmatch(clean)
+    if matched:
+        theme = (matched[1] or matched[2] or matched[3]).lower()
+        lower = clean.lower()
+        if lower.startswith(':root'):
+            spec = (2, 0)
+        elif lower.startswith('html'):
+            spec = (1, 1)
+        else:
+            spec = (1, 0)
+        return theme, True, spec
+    return None
+
+
+def _extract_brand_css_colors(blocks):
+    result = {'light': {}, 'dark': {}}
+    priorities = {'light': {}, 'dark': {}}
+    statements = r'''(?:[^;"']|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')+'''
+    for selectors, body in blocks:
+        targets = [t for selector in selectors if (t := _brand_selector_target(selector)) is not None]
+        if not targets:
+            continue
+        for statement in re.findall(statements, body):
+            name, colon, value = statement.strip().partition(':')
+            name = name.rstrip()
+            if not colon or not name.startswith('--color-'):
+                continue
+            key = name[len('--color-'):]
+            important = re.search(r'!\s*important\s*$', value, re.I)
+            clean_val = (value[:important.start()] if important else value).strip()
+            for theme, themed, spec in targets:
+                priority = (bool(important), themed, spec)
+                if priority >= priorities[theme].get(key, (False, False, (0, 0))):
+                    result[theme][key] = clean_val
+                    priorities[theme][key] = priority
+    return result
+
+
+def _parse_brand_json_section(section, label):
+    if not isinstance(section, dict):
+        raise ValueError(f'品牌 JSON 的 {label} 必须为对象')
+    unknown = set(section) - {'light', 'dark'}
+    if unknown:
+        raise ValueError(f'品牌 JSON 的 {label} 包含不支持的主题键：{", ".join(sorted(unknown))}')
+    parsed = {'light': {}, 'dark': {}}
+    for theme in ('light', 'dark'):
+        if theme not in section:
+            continue
+        theme_map = section[theme]
+        if not isinstance(theme_map, dict):
+            raise ValueError(f'品牌 JSON 的 {label}.{theme} 必须为对象')
+        for raw_key, value in theme_map.items():
+            if not isinstance(raw_key, str):
+                raise ValueError(f'品牌 JSON 的 {label}.{theme} 包含非字符串键')
+            key = raw_key[len('--color-'):] if raw_key.startswith('--color-') else raw_key
+            if key.startswith('shadow-'):
+                continue
+            parsed[theme][key] = value
+    return parsed
+
+
+def load_brand_overrides(brand_path):
+    if not brand_path.exists() or not brand_path.is_file():
+        raise ValueError(f'品牌覆写文件不存在或不是常规文件：{brand_path}')
+    suffix = brand_path.suffix.lower()
+    if suffix not in ('.css', '.json'):
+        raise ValueError(f'品牌覆写文件仅支持 .css 或 .json：{brand_path}')
+    try:
+        text = brand_path.read_text(encoding='utf-8-sig')
+    except UnicodeDecodeError as error:
+        raise ValueError(f'品牌覆写文件无法按 UTF-8 读取：{error}') from error
+    if suffix == '.css':
+        stripped = _check_balanced_css(text)
+        blocks = list(css_blocks(stripped))
+        base_overrides = _extract_brand_css_colors(blocks)
+        more_overrides = {'light': {}, 'dark': {}}
+        css_media = media_blocks(blocks)
+        if 'prefers-contrast: more' in css_media:
+            more_overrides = _extract_brand_css_colors(css_media['prefers-contrast: more'])
+        return base_overrides, more_overrides
+    try:
+        raw = json.loads(text)
+    except ValueError as error:
+        raise ValueError(f'品牌 JSON 解析失败：{error}') from error
+    if not isinstance(raw, dict):
+        raise ValueError('品牌 JSON 根节点必须为对象')
+    if 'themeOverrides' in raw:
+        base_overrides = _parse_brand_json_section(raw['themeOverrides'], 'themeOverrides')
+    elif 'themes' in raw:
+        base_overrides = _parse_brand_json_section(raw['themes'], 'themes')
+    elif 'light' in raw or 'dark' in raw:
+        base_overrides = _parse_brand_json_section({k: raw[k] for k in ('light', 'dark') if k in raw}, 'root')
+    else:
+        raise ValueError('品牌 JSON 须包含 themeOverrides、themes 或 light/dark 字段')
+    more_overrides = {'light': {}, 'dark': {}}
+    if 'media' in raw:
+        media_obj = raw['media']
+        if not isinstance(media_obj, dict):
+            raise ValueError('品牌 JSON 的 media 必须为对象')
+        more_block = media_obj.get('prefers-contrast: more')
+        if more_block is not None:
+            if not isinstance(more_block, dict):
+                raise ValueError('品牌 JSON 的 media["prefers-contrast: more"] 必须为对象')
+            if 'themes' in more_block:
+                more_overrides = _parse_brand_json_section(more_block['themes'], 'media["prefers-contrast: more"].themes')
+            elif 'light' in more_block or 'dark' in more_block:
+                more_overrides = _parse_brand_json_section(
+                    {k: more_block[k] for k in ('light', 'dark') if k in more_block},
+                    'media["prefers-contrast: more"]',
+                )
+    return base_overrides, more_overrides
+
+
+def validate_brand(root, brand_path, as_json):
+    try:
+        data = json.loads(read_text(root, 'tokens.json'))
+    except (OSError, ValueError) as error:
+        raise ValueError(f'无法读取基线 tokens.json：{error}') from error
+    base_overrides, more_overrides = load_brand_overrides(brand_path)
+    checks = []
+
+    def check(label, ok):
+        checks.append({'check': label, 'pass': bool(ok)})
+
+    normalized_base = {'light': {}, 'dark': {}}
+    normalized_more = {'light': {}, 'dark': {}}
+
+    def apply_overrides(scope_label, raw_map, target_map, record_map):
+        for key, value in raw_map.items():
+            pattern = BRAND_HEX8_RE if key == 'overlay' else BRAND_HEX_RE
+            valid = isinstance(value, str) and bool(pattern.fullmatch(value))
+            expected_fmt = '#RRGGBB 或 #RRGGBBAA' if key == 'overlay' else '#RRGGBB'
+            check(f'品牌覆写 {scope_label}.{key} 为合法 sRGB HEX（{expected_fmt}）', valid)
+            if valid:
+                upper = value.upper()
+                record_map[key] = upper
+                target_map[key] = upper
+
+    rows = []
+    more_media = data.get('media', {}).get('prefers-contrast: more', {}).get('themes', {})
+    for theme in ('light', 'dark'):
+        base_colors, _ = split_theme_tokens(data['themes'][theme])
+        merged_base = dict(base_colors)
+        apply_overrides(theme, base_overrides[theme], merged_base, normalized_base[theme])
+        merged_more = {**merged_base, **more_media.get(theme, {})}
+        apply_overrides(f'prefers-contrast: more.{theme}', more_overrides[theme], merged_more, normalized_more[theme])
+        rows.extend(contrast_rows(theme, merged_base, merged_more))
+        check_high_contrast_monotonicity(theme, merged_base, merged_more, check)
+
+    failed = [item for item in rows + checks if not item['pass']]
+    report = {
+        'brandFile': str(brand_path),
+        'standardVersion': data['meta']['version'],
+        'overrides': {
+            'light': normalized_base['light'],
+            'dark': normalized_base['dark'],
+            'prefersContrastMore': normalized_more,
+        },
+        'contrastTests': len(rows),
+        'contrastPass': sum(row['pass'] for row in rows),
+        'structuralChecks': len(checks),
+        'structuralPass': sum(item['pass'] for item in checks),
+        'pass': not failed,
+        'failedCount': len(failed),
+        'failed': failed,
+        'results': rows,
+        'checks': checks,
+    }
+    if as_json:
+        print(json.dumps(report, ensure_ascii=False))
+    else:
+        summary = {key: report[key] for key in ('brandFile', 'contrastTests', 'contrastPass',
+                                                'structuralChecks', 'structuralPass', 'pass')}
+        print(json.dumps(summary, ensure_ascii=False))
+        if failed:
+            print(json.dumps(failed, ensure_ascii=False, indent=2))
+    return int(bool(failed))
 
 
 AUDIT_RULES = {
@@ -964,17 +1441,23 @@ def main():
     parser.add_argument('--vendor', action='store_true', help='校验业务副本，跳过仓库级插件清单')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--audit-src', type=Path, metavar='PATH', help='只读审计业务源码目录或单个文件')
+    mode.add_argument('--brand', type=Path, metavar='PATH', help='只读校验自定义品牌覆写 CSS 或 JSON 与基线合并后的对比度')
     mode.add_argument('--check-manifest', action='store_true', help='只读核对分发文件、清单内容与顺序')
     mode.add_argument('--update-manifest', action='store_true', help='按当前分发文件重新生成 MANIFEST.sha256')
-    parser.add_argument('--json', action='store_true', help='以 JSON 输出源码审计结果')
+    parser.add_argument('--json', action='store_true', help='以 JSON 输出源码审计或品牌覆写校验结果')
     args = parser.parse_args()
     if args.audit_src is not None:
         try:
             return audit_source(args.audit_src, args.json)
         except (OSError, ValueError) as error:
             parser.error(str(error))
+    if args.brand is not None:
+        try:
+            return validate_brand(args.root, args.brand, args.json)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(str(error))
     if args.json:
-        parser.error('--json 需要配合 --audit-src 使用')
+        parser.error('--json 需要配合 --audit-src 或 --brand 使用')
     if args.update_manifest and args.no_write:
         parser.error('--update-manifest 与 --no-write 不能同时使用')
     try:

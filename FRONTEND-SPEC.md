@@ -1,8 +1,8 @@
 # 前端与 VI 规范
 
-版本：1.1 · 当前建议基线
+版本：2.0 · 当前建议基线
 
-日期：2026-12-10（Asia/Shanghai，UTC+8）
+日期：2026-12-15（Asia/Shanghai，UTC+8）
 
 风格方向：低饱和石板蓝 · 文档语言：简体中文
 
@@ -75,58 +75,69 @@
 
 | 颜色语义（CSS 前缀 `--color-`） | 浅色 | 深色 | 用途 |
 |---|---|---|---|
-| `bg` | `#F8FAFC` | `#0F172A` | 页面底色 |
-| `surface` | `#FFFFFF` | `#1E293B` | 内容/弹层表面 |
-| `border` | `#E2E8F0` | `#334155` | 装饰分割线，不用于必要控件轮廓 |
+| `bg` | `#F6F8FB` | `#0B1120` | 页面底色 |
+| `surface` | `#FFFFFF` | `#131C2E` | 主内容卡片表面 |
+| `surface-subtle` | `#F1F5F9` | `#0F172A` | 下沉凹槽 / 表头 / 轻输入底 |
+| `surface-elevated` | `#FFFFFF` | `#1A263D` | 弹层 / 菜单抬升面 |
+| `surface-hover` | `#EFF3F8` | `#1A253A` | 次按钮/行/导航 hover |
+| `surface-active` | `#E4EBF2` | `#223049` | 次按钮/行/导航 active |
+| `border` | `#E2E8F0` | `#243248` | 装饰分割线，不用于必要控件轮廓 |
 | `text` | `#0F172A` | `#F1F5F9` | 正文/必要图标 |
-| `text-muted` | `#475569` | `#94A3B8` | 次要文字/占位文字，不透明 |
-| `primary` | `#2563EB` | `#2563EB` | 主按钮实心 |
-| `primary-fg` | `#FFFFFF` | `#FFFFFF` | 主按钮文字 |
-| `selected-bg` | `#EFF6FF` | `#1E3A8A` | 当前项/选中背景 |
-| `selected-fg` | `#1D4ED8` | `#BFDBFE` | 选中文字/图标 |
-| `focus` | `#2563EB` | `#60A5FA` | 可见焦点环 |
-| `link` | `#2563EB` | `#60A5FA` | 链接/文字按钮 |
-| `link-hover` | `#1D4ED8` | `#93C5FD` | 见状态与组件规则 |
-| `link-active` | `#1E40AF` | `#BFDBFE` | 见状态与组件规则 |
-| `control-border` | `#64748B` | `#94A3B8` | 必要控件轮廓；实心按钮外轮廓 |
-| `control-border-hover` | `#475569` | `#CBD5E1` | 见状态与组件规则 |
-| `control-border-active` | `#334155` | `#F1F5F9` | 见状态与组件规则 |
-| `surface-hover` | `#F1F5F9` | `#253247` | 次按钮/行/导航 hover |
-| `surface-active` | `#EDF2F7` | `#29364B` | 次按钮/行/导航 active |
-| `primary-hover` | `#1D4ED8` | `#1D4ED8` | 见状态与组件规则 |
-| `primary-active` | `#1E40AF` | `#1E40AF` | 见状态与组件规则 |
-| `disabled-bg` | `#F1F5F9` | `#253247` | 见状态与组件规则 |
+| `text-muted` | `#475569` | `#AEBFD6` | 次要文字 |
+| `text-placeholder` | `#5B6A7E` | `#8EA2BC` | 独立占位文字，不透明 |
+| `primary` | `#2563EB` | `#2866EC` | 主按钮实心 |
+| `primary-hover` | `#1D4ED8` | `#2E6CF0` | 见状态与组件规则 |
+| `primary-active` | `#1E40AF` | `#2B69EE` | 见状态与组件规则 |
+| `primary-fg` | `#FFFFFF` | `#FFFFFF` | 主按钮纯白文字 |
+| `selected-bg` | `#EFF6FF` | `#172747` | 当前项/选中背景 |
+| `selected-fg` | `#1D4ED8` | `#93C5FD` | 单行导航选中文字/图标 |
+| `focus` | `#2563EB` | `#60A5FA` | 可见焦点环与多层级选中指示条 |
+| `link` | `#1E56D8` | `#8AC0FF` | 链接/文字按钮 |
+| `link-hover` | `#1745B5` | `#AAD2FF` | 见状态与组件规则 |
+| `link-active` | `#123691` | `#CBE4FF` | 见状态与组件规则 |
+| `control-border` | `#768396` | `#667A93` | 必要控件轮廓 |
+| `control-border-hover` | `#526074` | `#8EA2BC` | 见状态与组件规则 |
+| `control-border-active` | `#334155` | `#CBD5E1` | 见状态与组件规则 |
+| `disabled-bg` | `#F1F5F9` | `#182235` | 见状态与组件规则 |
 | `disabled-fg` | `#64748B` | `#64748B` | 见状态与组件规则 |
-| `disabled-border` | `#CBD5E1` | `#334155` | 见状态与组件规则 |
-| `overlay` | `#0F172A66` | `#020617B3` | 弹层遮罩，不能承载正文 |
-| `success` | `#157A3B` | `#3D9B63` | 见状态与组件规则 |
-| `success-fg` | `#FFFFFF` | `#08150D` | 见状态与组件规则 |
-| `success-subtle` | `#E8F6ED` | `#143021` | 见状态与组件规则 |
-| `success-on-subtle` | `#14532D` | `#A7E3BD` | 见状态与组件规则 |
-| `success-text` | `#157A3B` | `#A7E3BD` | 见状态与组件规则 |
-| `warning` | `#9A4A00` | `#E0A14A` | 见状态与组件规则 |
-| `warning-fg` | `#FFFFFF` | `#1A1206` | 见状态与组件规则 |
-| `warning-subtle` | `#FFF6E8` | `#3A2A12` | 见状态与组件规则 |
-| `warning-on-subtle` | `#7A3B00` | `#F3D19A` | 见状态与组件规则 |
-| `warning-text` | `#9A4A00` | `#F3D19A` | 见状态与组件规则 |
-| `danger` | `#C01515` | `#E06A6A` | 见状态与组件规则 |
-| `danger-fg` | `#FFFFFF` | `#1A0B0B` | 见状态与组件规则 |
-| `danger-subtle` | `#FDECEC` | `#3A1818` | 见状态与组件规则 |
-| `danger-on-subtle` | `#8F1212` | `#F5B4B4` | 见状态与组件规则 |
-| `danger-text` | `#C01515` | `#F5B4B4` | 见状态与组件规则 |
-| `danger-hover` | `#A51212` | `#E98383` | 见状态与组件规则 |
-| `danger-active` | `#8F1212` | `#F0A0A0` | 见状态与组件规则 |
-| `info` | `#0369A1` | `#5BA3C9` | 见状态与组件规则 |
-| `info-fg` | `#FFFFFF` | `#071218` | 见状态与组件规则 |
-| `info-subtle` | `#E8F4FB` | `#163042` | 见状态与组件规则 |
-| `info-on-subtle` | `#0C4A6E` | `#B9DDF0` | 见状态与组件规则 |
-| `info-text` | `#0369A1` | `#B9DDF0` | 见状态与组件规则 |
+| `disabled-border` | `#CBD5E1` | `#243248` | 见状态与组件规则 |
+| `overlay` | `#0F172A66` | `#020617B8` | 弹层遮罩，不能承载正文 |
+| `code-bg` | `#F1F5F9` | `#0F172A` | 行内代码 / 代码块 / 编号底色 |
+| `code-border` | `#DCE3EC` | `#243248` | 代码块装饰边界 |
+| `skeleton-bg` | `#E6ECF3` | `#1A253A` | 骨架屏底色 |
+| `skeleton-highlight` | `#F3F6FA` | `#24324B` | 骨架屏高亮扫光色 |
+| `ai-subtle` | `#EEF2FF` | `#1E1F47` | AI 来源徽标与草稿容器浅底 |
+| `ai-border` | `#C7D2FE` | `#43468C` | AI 来源徽标与草稿容器边界 |
+| `ai-text` | `#4338CA` | `#C7D2FE` | AI 来源徽标与草稿标头文字 |
+| `success` | `#147539` | `#16803E` | 见状态与组件规则 |
+| `success-fg` | `#FFFFFF` | `#FFFFFF` | 见状态与组件规则 |
+| `success-subtle` | `#E8F6ED` | `#102A1E` | 见状态与组件规则 |
+| `success-on-subtle` | `#14532D` | `#9EE6B8` | 见状态与组件规则 |
+| `success-text` | `#147539` | `#8AE0AB` | 见状态与组件规则 |
+| `warning` | `#9A4A00` | `#E8AE49` | 见状态与组件规则 |
+| `warning-fg` | `#FFFFFF` | `#140D02` | 见状态与组件规则 |
+| `warning-subtle` | `#FFF6E8` | `#2F220E` | 见状态与组件规则 |
+| `warning-on-subtle` | `#7A3B00` | `#F6D399` | 见状态与组件规则 |
+| `warning-text` | `#9A4A00` | `#F4CB83` | 见状态与组件规则 |
+| `danger` | `#C81E1E` | `#D23136` | 见状态与组件规则 |
+| `danger-hover` | `#A51818` | `#D9383D` | 见状态与组件规则 |
+| `danger-active` | `#891515` | `#D43338` | 见状态与组件规则 |
+| `danger-fg` | `#FFFFFF` | `#FFFFFF` | 见状态与组件规则 |
+| `danger-subtle` | `#FDECEC` | `#361619` | 见状态与组件规则 |
+| `danger-on-subtle` | `#8F1212` | `#FFB4B2` | 见状态与组件规则 |
+| `danger-text` | `#B91C1C` | `#FFA4A1` | 见状态与组件规则 |
+| `danger-border` | `#C81E1E` | `#E5484D` | 错误输入框边界 |
+| `info` | `#0369A1` | `#0475B2` | 见状态与组件规则 |
+| `info-fg` | `#FFFFFF` | `#FFFFFF` | 见状态与组件规则 |
+| `info-subtle` | `#E8F4FB` | `#10293B` | 见状态与组件规则 |
+| `info-on-subtle` | `#0C4A6E` | `#AEE0FA` | 见状态与组件规则 |
+| `info-text` | `#0369A1` | `#9AD7F7` | 见状态与组件规则 |
 | `chart-1` | `#2563EB` | `#60A5FA` | 见状态与组件规则 |
 | `chart-2` | `#0F766E` | `#2DD4BF` | 见状态与组件规则 |
 | `chart-3` | `#7E22CE` | `#C084FC` | 见状态与组件规则 |
-| `chart-4` | `#9A4A00` | `#E0A14A` | 见状态与组件规则 |
+| `chart-4` | `#9A4A00` | `#E5A84B` | 见状态与组件规则 |
 | `chart-5` | `#BE185D` | `#F472B6` | 见状态与组件规则 |
-| `chart-6` | `#475569` | `#CBD5E1` | 见状态与组件规则 |
+| `chart-6` | `#475569` | `#AEBFD6` | 见状态与组件规则 |
 
 
 ### 3.1 合法组合与交互状态
@@ -151,19 +162,19 @@
 | 共享 token（CSS 前缀 `--`） | 值 |
 |---|---|
 | `font-sans` | `system-ui, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif` |
-| `font-mono` | `ui-monospace, "IBM Plex Mono", "Noto Sans Mono CJK SC", "SFMono-Regular", Menlo, Consolas, monospace` |
-| `font-size-body` | `14px` |
-| `line-height-body` | `22px` |
-| `font-size-mobile` | `16px` |
-| `line-height-mobile` | `24px` |
-| `font-size-small` | `12px` |
-| `line-height-small` | `18px` |
-| `font-size-title-sm` | `16px` |
-| `line-height-title-sm` | `24px` |
-| `font-size-title-md` | `20px` |
-| `line-height-title-md` | `28px` |
-| `font-size-title-lg` | `24px` |
-| `line-height-title-lg` | `32px` |
+| `font-mono` | `"IBM Plex Mono", ui-monospace, "Noto Sans Mono CJK SC", "SFMono-Regular", Menlo, Consolas, monospace` |
+| `font-size-body` | `0.875rem` |
+| `line-height-body` | `1.5714` |
+| `font-size-mobile` | `1rem` |
+| `line-height-mobile` | `1.5` |
+| `font-size-small` | `0.75rem` |
+| `line-height-small` | `1.5` |
+| `font-size-title-sm` | `1rem` |
+| `line-height-title-sm` | `1.5` |
+| `font-size-title-md` | `1.25rem` |
+| `line-height-title-md` | `1.4` |
+| `font-size-title-lg` | `1.5rem` |
+| `line-height-title-lg` | `1.3333` |
 | `font-weight-body` | `400` |
 | `font-weight-label` | `500` |
 | `font-weight-heading` | `600` |
@@ -196,12 +207,22 @@
 | `icon-stroke` | `1.75` |
 | `duration-fast` | `120ms` |
 | `duration-normal` | `180ms` |
-| `shadow-card` | `none` |
-| `shadow-overlay` | `0 8px 24px #02061726` |
+| `duration-slow` | `240ms` |
+| `ease-out` | `cubic-bezier(0.22, 1, 0.36, 1)` |
+| `ease-in` | `cubic-bezier(0.4, 0, 1, 1)` |
+| `ease-standard` | `cubic-bezier(0.2, 0, 0, 1)` |
 | `z-header` | `20` |
 | `z-popover` | `40` |
 | `z-overlay` | `60` |
 | `z-toast` | `80` |
+
+分主题阴影令牌（在 `tokens.json` 中位于 `themes.light` / `themes.dark`，CSS 输出仍为 `--shadow-*`）：
+
+| 阴影语义（CSS 前缀 `--`） | 浅色 | 深色 | 用途 |
+|---|---|---|---|
+| `shadow-card` | `none` | `none` | 卡片默认扁平无重影 |
+| `shadow-sm` | `0 1px 2px #0F172A0F` | `0 1px 2px #02061766, inset 0 1px 0 #FFFFFF0D` | 轻抬升（Segmented 滑块等） |
+| `shadow-overlay` | `0 1px 2px #0F172A0F, 0 10px 28px #0F172A1F` | `0 16px 40px #020617AD, inset 0 1px 0 #FFFFFF12` | 弹层/抽屉阴影（深色带顶部 1px 微亮内高光） |
 
 
 默认间距取 4/8 序列：4、8、12、16、24、32、48px。表单 label 到输入 4px，字段间 16px，分组间 24px，页面区块间 24px；桌面内容左右 32px，上 24px；窄屏四周 16px。图标与文案 8px，按钮横向 padding 12px（触控 16px）。内容宽度允许到 1440px，超过居中；阅读和表单区建议 800px 内，数据表可占满。
@@ -332,7 +353,7 @@ MUST 在 1440、1024、768、390px 和 320 CSS px 宽测试；200% 缩放不重�
 |---|---|
 | `prefers-reduced-motion: reduce` | 消费时长令牌，将非必要位移、过渡与闪烁关闭。用静态文字展示进度，检验零时长时仍可打开、关闭与回焦。 |
 | `forced-colors: active` | 允许系统配色接管表面、文字和控件；保留实体边框与系统色焦点轮廓。仅靠阴影的控件须补可见轮廓。 |
-| `prefers-contrast: more` | 将默认及显式浅色主题的必要边界 `control-border` 增强为 `#475D73`，深色为 `#B0C0D0`；两者的 `focus-width` 均从 2px 增至 3px，间隙保持 2px。检查实际相邻背景与裁切，边界和焦点仍须 ≥3:1。 |
+| `prefers-contrast: more` | 将默认及显式浅色主题的必要边界增强为 `control-border` `#475569`、`control-border-hover` `#334155`、`control-border-active` `#0F172A`，深色增强为 `#94A3B8` / `#CBD5E1` / `#F1F5F9`；两者的 `focus-width` 均从 2px 增至 3px，间隙保持 2px。三态在全部 6 级中性表面上均 ≥4.5:1 且严格单调递增。 |
 
 三种偏好可同时生效。组合检查时保留系统配色、可见轮廓与文字进度，用户保存的浅深主题选择继续生效。
 
