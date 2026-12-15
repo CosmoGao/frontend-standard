@@ -473,22 +473,42 @@ def check_plugins(root, check):
                 and required_strings(obj, ['description', 'version'])
                 and re.fullmatch(r'\d+\.\d+\.\d+', obj['version']))
 
-    def root_skill(path):
-        return path in ('.', './') and (root / path / 'SKILL.md').is_file()
+    def skills_dir_entry(path):
+        return path == './skills/' and (root / path / 'frontend-standard/SKILL.md').is_file()
 
+    def market_root_entry(path):
+        return (path in ('.', './')
+                and (root / path / 'SKILL.md').is_file()
+                and (root / path / 'skills/frontend-standard/SKILL.md').is_file())
+
+    root_skill_path = root / 'SKILL.md'
+    root_meta = skill_metadata(root_skill_path.read_text(encoding='utf-8')) if root_skill_path.is_file() else {}
     entry_path = root / 'skills/frontend-standard/SKILL.md'
     entry_text = entry_path.read_text(encoding='utf-8') if entry_path.is_file() else ''
     entry_meta = skill_metadata(entry_text)
-    check('Codex 插件入口名称与描述', entry_meta.get('name') == 'frontend-standard' and entry_meta.get('description'))
-    check('Codex 插件入口链接到根 SKILL.md',
+    check('插件桥接入口名称与描述', entry_meta.get('name') == 'frontend-standard' and entry_meta.get('description'))
+    check('插件桥接入口 frontmatter 与根 SKILL.md 一致',
+          bool(root_meta)
+          and entry_meta.get('name') == root_meta.get('name')
+          and entry_meta.get('description') == root_meta.get('description'))
+    check('插件桥接入口链接到根 SKILL.md',
           '](../../SKILL.md)' in entry_text and (entry_path.parent / '../../SKILL.md').is_file())
+    skills_root = root / 'skills'
+    skill_entries = ({p.relative_to(root).as_posix() for p in skills_root.rglob('SKILL.md') if p.is_file()}
+                     if skills_root.is_dir() else set())
+    check('skills/ 目录仅含唯一桥接入口', skill_entries == {'skills/frontend-standard/SKILL.md'})
+    manifest_path = root / 'MANIFEST.sha256'
+    manifest_lines = manifest_path.read_text(encoding='utf-8').splitlines() if manifest_path.is_file() else []
+    check('插件桥接入口不进入分发清单',
+          'skills/frontend-standard/SKILL.md' not in DISTRIBUTION_FILES
+          and not any(line.endswith('  skills/frontend-standard/SKILL.md') for line in manifest_lines))
 
     claude_name = '.claude-plugin/plugin.json'
     claude = manifest(claude_name)
     keywords = claude.get('keywords')
     check(f'{claude_name} 插件字段', identity(claude) and required_strings(claude, ['homepage', 'repository'])
           and isinstance(keywords, list) and keywords and all(isinstance(k, str) and k.strip() for k in keywords))
-    check(f'{claude_name} skills 指向根目录入口', root_skill(claude.get('skills')))
+    check(f'{claude_name} skills 指向 ./skills/ 避免重复注册', skills_dir_entry(claude.get('skills')))
 
     market_name = '.agents/plugins/marketplace.json'
     market = manifest(market_name)
@@ -503,13 +523,13 @@ def check_plugins(root, check):
     check(f'{market_name} 插件字段', identity(entry) and required_strings(entry, ['category'])
           and entry.get('version') == claude.get('version'))
     source, policy = entry.get('source'), entry.get('policy')
-    check(f'{market_name} source 指向根目录入口', isinstance(source, dict)
-          and source.get('source') == 'local' and root_skill(source.get('path')))
+    check(f'{market_name} source 指向仓库根目录入口', isinstance(source, dict)
+          and source.get('source') == 'local' and market_root_entry(source.get('path')))
     check(f'{market_name} policy 安装策略', isinstance(policy, dict)
           and policy.get('installation') == 'AVAILABLE' and policy.get('authentication') == 'ON_INSTALL')
 
 
-PRIVATE_DOMAINS = re.compile(r'(?i)\b(?:[a-z0-9-]+\.)+(?:local|internal|corp|lan|intranet)\b')
+PRIVATE_DOMAINS = re.compile(r'(?i)\b(?:[a-z0-9-]+\.)+(?:local|internal|corp|lan|intranet|ts\.net|home\.arpa)\b')
 HOME_PATHS = re.compile(r'''(?ix)
     (?:/(?:Users|home)/[^\s/"'<>]+ | [a-z]:[\\/]+(?:Users|Documents\x20and\x20Settings)[\\/]+ | file:/{3})
 ''')
@@ -524,7 +544,7 @@ SECRET = re.compile(r'''(?x)
     | (?i:\b(?:api[_-]?key|access[_-]?token|secret[_-]?key|token|password)\b["']?\s*[:=]\s*["']?[A-Za-z0-9_+/=-]{16,})
 ''')
 URL = re.compile(r"""https?://[^\s/<>"'`()），。]+""", re.I)
-PRIVATE_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+PRIVATE_NETWORKS = tuple(map(ipaddress.ip_network, ('10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16')))
 
 
 def private_url(line):
@@ -922,11 +942,15 @@ def validate_brand(root, brand_path, as_json):
 
 AUDIT_RULES = {
     'raw-hex-color': ('High', '§3', '颜色值直接写在业务样式中', '改用对应浅深主题的语义颜色变量。'),
+    'raw-color-function': ('High', '§3, §14', '颜色函数字面量直接写在业务样式中',
+                           '改用对应浅深主题的语义颜色变量。'),
+    'tailwind-palette-color': ('High', '§3, §14', '使用了 Tailwind 硬编码内置色板类',
+                               '改用 @theme inline 映射的语义颜色类或 CSS 变量。'),
     'hsl-wrap-var': ('Critical', '§3, §14', 'HSL 函数包裹了完整颜色变量', '直接消费 var(--…) 的完整颜色值。'),
     'outline-none-no-focus': ('Critical', '§6, §13', '移除了轮廓且缺少可见键盘焦点',
                               '为同一控件补充 focus-visible 轮廓或焦点环。'),
     'active-scale': ('Medium', '§4, §6', '按下态改变控件尺寸', '移除缩放，使用 active 背景色或边界色。'),
-    'placeholder-opacity': ('Medium', '§3, §7', '占位文字叠加透明度', '使用不透明的 --color-text-muted。'),
+    'placeholder-opacity': ('Medium', '§3, §7', '占位文字叠加透明度', '使用不透明的 --color-text-placeholder。'),
     'control-uses-decorative-border': ('High', '§3, §6, §7', '控件轮廓使用了装饰边界色',
                                        '将边界映射到 --color-control-border。'),
     'fixed-table-row-height': ('Medium', '§8', '表格行使用固定高度', '改用 min-height，让多行文字撑开行高。'),
@@ -940,6 +964,22 @@ STYLE_EXT = {'.css', '.scss', '.less'}
 AUDIT_EXT = STYLE_EXT | {'.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte', '.html'}
 AUDIT_SKIP = {'.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.venv', 'venv', '__pycache__', 'coverage'}
 HEX = re.compile(r'#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3})(?![\w-])', re.I)
+COLOR_FUNC = re.compile(
+    r'(?<![A-Za-z0-9-])(?:rgba?|hsla?|oklch|oklab)\(\s*(?!from(?:\s|_))(?![^()]*(?<![A-Za-z0-9-])var\()[^()]*\d[^()]*\)',
+    re.I,
+)
+TW_PALETTE_COLOR = re.compile(
+    r'^(?:bg|text|border(?:-[trblxyse])?|ring(?:-offset)?|outline|fill|stroke|'
+    r'from|via|to|divide|accent|caret|decoration)-'
+    r'(?:(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|'
+    r'emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-'
+    r'(?:50|[1-9]00|950)|white|black)'
+    r'(?:/(?:\d+(?:\.\d+)?|\[[^\]]+\]))?$'
+)
+CLASS_TOKEN = re.compile(r"""(?:[^\s"'\x60{},()\[\]]+|\[[^\s"'\x60{}\[\]]*\]|\([^\s"'\x60{},()]*\)|[()\[\]])+""")
+DECORATIVE_BORDER_CLASS = re.compile(
+    r'^border-(?:border|\[\s*var\(\s*--(?:color-)?border\s*(?:,[^\]]+)?\)\s*\]|\(\s*--(?:color-)?border\s*\))$'
+)
 QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
 JS_STRING = QUOTED + r'|\x60(?:\\.|[^\x60\\])*\x60'
 CSS_URL = r'''url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)'''
@@ -963,6 +1003,14 @@ BARE_ATTRIBUTE = re.compile(r"""[^\s"'<>={}]+""")
 QUOTED_VALUE = re.compile(QUOTED, re.S)
 BRACE_TOKEN = re.compile(JS_STRING + r'|[{}]', re.S)
 ICON = re.compile(r'<(svg|[\w.:-]*Icon|Icon[A-Z][\w.]*)\b(?:' + QUOTED + r'''|[^'"<>])*?(?:/>|>[\s\S]*?</\1\s*>)''')
+ICON_TARGET_TRIGGER = re.compile(r'^(?:[A-Z][A-Za-z0-9]*Trigger|(?:[A-Z][A-Za-z0-9]*\.)+Trigger)$')
+PASCAL_TAG = re.compile(r'<([A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*)(?=[\s/>])')
+ICON_ATTRS = frozenset({
+    'classname', 'class', 'size', 'strokewidth', 'stroke-width', 'absolutestrokewidth',
+    'stroke', 'fill', 'color', 'aria-hidden', 'width', 'height', 'style',
+    'focusable', 'viewbox', 'strokelinecap', 'strokelinejoin', 'stroke-linecap', 'stroke-linejoin',
+})
+NON_ICON_COMPONENTS = frozenset({'SelectValue', 'Select.Value', 'Slot', 'Outlet'})
 EMBEDDED = re.compile(r'<!--.*?(?:-->|$)|<(script|style)\b([^>]*)>(.*?)</\1\s*>', re.I | re.S)
 STYLED_TEMPLATE = re.compile(JS_STRING + r'|\bstyled(?:\.(\w+)|\(\s*[\w.]+\s*\))\s*\x60((?:\\.|[^\x60\\])*)\x60', re.S)
 
@@ -1156,6 +1204,14 @@ def focus_key(selector):
     return re.sub(r':focus(?:-visible)?\b', '', selector).strip()
 
 
+def hides_outline(prop, value):
+    if prop == 'outline':
+        return bool(re.match(r'(?:none|hidden|0(?:px)?)(?:\s|!|$)', value, re.I))
+    if prop == 'outline-style':
+        return bool(re.match(r'(?:none|hidden)(?:\s|!|$)', value, re.I))
+    return False
+
+
 def examine_declarations(declarations, hit, definitions, class_focus=False):
     declarations = list(declarations)
     selectors = {stack: resolved_selectors(stack) for stack in {d[0] for d in declarations}}
@@ -1176,12 +1232,13 @@ def examine_declarations(declarations, hit, definitions, class_focus=False):
                 hit('hsl-wrap-var', value_pos + match.start(), match[1])
             for match in HEX.finditer(paint):
                 hit('raw-hex-color', value_pos + match.start())
+            for match in COLOR_FUNC.finditer(paint):
+                hit('raw-color-function', value_pos + match.start())
         if prop in ('backdrop-filter', '-webkit-backdrop-filter') and re.search(r'\bblur\(', value, re.I):
             hit('glassmorphism-backdrop', pos)
         for selector in selectors[stack]:
             subject = re.split(r'(?:\s+|[>+~])(?![^()]*\))', selector)[-1]
-            if (prop == 'outline' and re.match(r'(?:none|0(?:px)?)(?:\s|$)', value, re.I)
-                    and not POINTER_ONLY.search(subject)):
+            if hides_outline(prop, value) and not POINTER_ONLY.search(subject):
                 scope = tuple(part for part in stack if part.startswith('@'))
                 base = focus_key(selector)
                 if not class_focus and (scope, base) not in focus and (scope, '') not in focus:
@@ -1202,41 +1259,160 @@ def opaque(value):
     return bool(re.fullmatch(r'(?:1(?:\.0+)?|100%)\s*(?:!important)?', value.strip(), re.I))
 
 
+def opaque_tw_opacity(value):
+    return bool(re.fullmatch(r'100|\[(?:1(?:\.0+)?|100%)\]', value.rstrip('!')))
+
+
 def decorative(value):
-    return re.search(r'var\(\s*--color-border\s*\)', value)
+    return re.search(r'var\(\s*--(?:color-)?border\s*(?:,|\))', value)
+
+
+def unwrap_parens(token):
+    """只剥离词首/词尾多余的外层括号，保留工具类内部成对的 (...)。"""
+    while token.startswith('(') and token.endswith(')'):
+        depth = 0
+        wrapped = True
+        for i, ch in enumerate(token):
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0 and i < len(token) - 1:
+                    wrapped = False
+                    break
+        if not wrapped or depth != 0:
+            break
+        token = token[1:-1]
+    while token.startswith('(') and token.count('(') > token.count(')'):
+        token = token[1:]
+    while token.endswith(')') and token.count(')') > token.count('('):
+        token = token[:-1]
+    return token
 
 
 def examine_classes(classes, pos, control, row, hit):
-    words = list(re.finditer(r"""[^\s"'\x60{},]+""", classes))
-    # ring 的宽度会绘制焦点环；仅声明环色或间距不能恢复可见焦点。
+    words = [(word.start(), word[0], unwrap_parens(word[0])) for word in CLASS_TOKEN.finditer(classes)]
+    # ring 或正宽度 outline 会绘制可见焦点；仅声明颜色、偏移或 0 宽度不能恢复可见焦点。
     size = r'(?:[1-9]\d*(?:\.\d+)?|0?\.\d*[1-9]\d*)'
-    width = rf'(?:{size}|\[(?:(?:length:)?{size}(?:px|rem|em)|length:var\(--[\w-]+\)|var\(--focus-width\))\])'
-    indicator = rf'(?:^|:)focus-visible:!?(?:ring(?:-{width})?|outline(?:-(?:solid|dashed|dotted|double))?)$'
-    focus = any(re.search(indicator, word[0].strip('()')) for word in words)
-    for word in words:
-        utility = word[0].strip('()')
-        start = pos + word.start()
-        base = utility.rsplit(':', 1)[-1].lstrip('!')
-        if base == 'outline-none' and not focus:
+    width = (rf'(?:{size}|\[(?:(?:length:)?{size}(?:px|rem|em)|length:var\(--[\w-]+\)|var\(--focus-width\))\]|'
+             r'\(length:--[\w-]+\))')
+    indicator = rf'(?:^|:)focus-visible:!?(?:ring(?:-{width})?|outline(?:-(?:solid|dashed|dotted|double|{width}))?)!?$'
+    focus = any(re.search(indicator, utility) for _, _, utility in words)
+    placeholder_slash_re = re.compile(
+        r'(?:^|:)placeholder:(?:[^:\s]+:)*!?text-'
+        r'(?!(?:xs|sm|base|lg|[2-9]?xl)/|\[\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\]/|\[length:|\(length:)'
+        r'[^/\s]+/([^\s!]+)!?$'
+    )
+    for word_start, raw, utility in words:
+        if not utility:
+            continue
+        start = pos + word_start + raw.find(utility)
+        base = utility.rsplit(':', 1)[-1].strip('!')
+        if base in ('outline-none', 'outline-hidden') and not focus:
             hit('outline-none-no-focus', start)
         if re.search(r'(?:^|:)active:!?scale-', utility):
             hit('active-scale', start)
         opacity = re.search(r'(?:^|:)placeholder[:-]opacity-(.+)$', utility)
-        if opacity and opacity[1] not in ('100', '[1]', '[100%]'):
+        if opacity and not opaque_tw_opacity(opacity[1]):
             hit('placeholder-opacity', start)
+        else:
+            slash_opacity = placeholder_slash_re.search(utility)
+            if slash_opacity and not opaque_tw_opacity(slash_opacity[1]):
+                hit('placeholder-opacity', start)
         if re.fullmatch(r'backdrop-blur(?:-(?!none$|0$)[\w\[\].%-]+)?', base):
             hit('glassmorphism-backdrop', start)
-        if control and base in ('border-[var(--color-border)]', 'border-border'):
+        if control and DECORATIVE_BORDER_CLASS.fullmatch(base.split('/', 1)[0]):
             hit('control-uses-decorative-border', start)
         if row and re.fullmatch(r'h-(?:\d+(?:\.\d+)?|\[\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\])', base):
             hit('fixed-table-row-height', start)
-        if re.search(r'(?:bg|text|border|ring|outline|fill|stroke|from|via|to|shadow)-\[#', utility):
-            color = HEX.search(utility)
-            if color:
+        if TW_PALETTE_COLOR.fullmatch(base):
+            hit('tailwind-palette-color', start)
+        if re.search(r'(?:^|:)!?(?:bg|text|border(?:-[trblxyse])?|ring(?:-offset)?|outline|fill|stroke|'
+                     r'from|via|to|shadow|divide|accent|caret|decoration)-\[', utility):
+            paint = re.sub(CSS_URL, blank, utility, flags=re.I)
+            for color in HEX.finditer(paint):
                 hit('raw-hex-color', start + color.start())
+            for func in COLOR_FUNC.finditer(paint):
+                hit('raw-color-function', start + func.start())
         for match in HSL_VAR.finditer(utility):
             hit('hsl-wrap-var', start + match.start(), match[1])
     return focus
+
+
+def is_icon_attr(name):
+    key = name.lstrip(':').lower()
+    return key in ICON_ATTRS or key.startswith('data-')
+
+
+def strip_icon_components(body):
+    rest, icons = ICON.subn('', body)
+    spans = []
+    cursor = 0
+    limit = len(rest)
+    while match := PASCAL_TAG.search(rest, cursor):
+        tag_name = match[1]
+        pos = match.end()
+        only_icon_attrs = tag_name not in NON_ICON_COMPONENTS
+        self_closing = False
+        while pos < limit:
+            if rest[pos].isspace():
+                pos += 1
+                continue
+            if rest.startswith('/>', pos):
+                pos += 2
+                self_closing = True
+                break
+            if rest[pos] == '>':
+                pos += 1
+                break
+            attr = ATTRIBUTE.match(rest, pos)
+            if not attr:
+                only_icon_attrs = False
+                if rest.startswith('{', pos):
+                    depth = 1
+                    for token in BRACE_TOKEN.finditer(rest, pos + 1, limit):
+                        depth += (token[0] == '{') - (token[0] == '}')
+                        if not depth:
+                            pos = token.end()
+                            break
+                    if depth:
+                        break
+                    continue
+                break
+            if not is_icon_attr(attr[1]):
+                only_icon_attrs = False
+            pos = attr.end()
+            if not attr[0].rstrip().endswith('='):
+                continue
+            if rest.startswith('{', pos):
+                depth = 1
+                for token in BRACE_TOKEN.finditer(rest, pos + 1, limit):
+                    depth += (token[0] == '{') - (token[0] == '}')
+                    if not depth:
+                        pos = token.end()
+                        break
+                if depth:
+                    break
+            elif quoted := QUOTED_VALUE.match(rest, pos):
+                pos = quoted.end()
+            elif bare := BARE_ATTRIBUTE.match(rest, pos):
+                pos = bare.end()
+            else:
+                only_icon_attrs = False
+                break
+        if self_closing and only_icon_attrs:
+            spans.append((match.start(), pos))
+            icons += 1
+        cursor = max(pos, match.end())
+    if spans:
+        pieces = []
+        last = 0
+        for left, right in spans:
+            pieces.append(rest[last:left])
+            last = right
+        pieces.append(rest[last:])
+        rest = ''.join(pieces)
+    return rest, icons
 
 
 JS_PROP = re.compile(r"""(?<![\w-])([\w-]+)\s*:\s*(?:(['"])([^'"\n]*)\2|(\d+(?:\.\d+)?)(?=\s*[,}]))""")
@@ -1260,7 +1436,8 @@ def examine_markup(source, hit, definitions, script=False):
         name = tag.lower()
         classes, class_pos = next((attrs[key] for key in ('className', 'class', ':class') if key in attrs), ('', end))
         role = attrs.get('role', ('',))[0]
-        control = bool(CONTROL.search(name) or name == 'secondarybutton' or role in ('checkbox', 'textbox', 'combobox'))
+        control = bool(CONTROL.search(name) or name in ('secondarybutton', 'selecttrigger')
+                       or role in ('checkbox', 'textbox', 'combobox'))
         row = name in ('tr', 'tablerow') or role == 'row'
         class_focus = examine_classes(classes, class_pos, control, row, hit)
         for attr, (value, pos) in attrs.items():
@@ -1273,19 +1450,28 @@ def examine_markup(source, hit, definitions, script=False):
                     declarations = object_styles(value, pos, selector)
                 examine_declarations(declarations, hit, definitions, class_focus)
             elif attr.lower() in ('color', 'fill', 'stroke', 'bgcolor'):
-                if HEX.fullmatch(value.strip().strip("\"'")):
+                clean = value.strip().strip("\"'")
+                if HEX.fullmatch(clean):
                     hit('raw-hex-color', pos + value.index('#'))
+                elif COLOR_FUNC.fullmatch(clean):
+                    func = COLOR_FUNC.search(value)
+                    if func:
+                        hit('raw-color-function', pos + func.start())
                 for match in HSL_VAR.finditer(value):
                     hit('hsl-wrap-var', pos + match.start(), match[1])
-        if name != 'button' or source[end-2:end] == '/>':
+        is_trigger = bool(ICON_TARGET_TRIGGER.fullmatch(tag))
+        is_icon_target = name in ('button', 'iconbutton', 'a') or tag == 'Link' or is_trigger
+        if not is_icon_target or source[end-2:end] == '/>':
+            continue
+        if is_trigger and 'asChild' in attrs and attrs['asChild'][0].strip() != 'false':
             continue
         if any(attrs.get(key, ('',))[0].strip().strip('"\'').strip() not in ('', 'null', 'undefined', 'false')
                for key in ('aria-label', 'aria-labelledby', ':aria-label', ':aria-labelledby')):
             continue
-        close = source.find('</' + tag + '>', end)
-        if close >= 0:
-            body = source[end:close]
-            rest, icons = ICON.subn('', body)
+        close_match = re.search(rf'</{re.escape(tag)}\s*>', source[end:])
+        if close_match is not None:
+            body = source[end:end + close_match.start()]
+            rest, icons = strip_icon_components(body)
             if icons and not re.sub(r'</?(?:span|i|div|b)\b[^<>]*>|\{\s*\}', '', rest).strip():
                 hit('icon-button-no-label', start)
     return tags
@@ -1353,7 +1539,7 @@ def scan_source(path, display_path, definitions):
     hits = set()
 
     def hit(rule, pos, variable=''):
-        if rule == 'raw-hex-color' and path.name.lower() in ('tokens.css', 'brand-overrides.css'):
+        if rule in ('raw-hex-color', 'raw-color-function') and path.name.lower() in ('tokens.css', 'brand-overrides.css'):
             return
         hits.add((pos, rule, variable))
 

@@ -310,6 +310,198 @@ class SyncTests(unittest.TestCase):
         self.assertEqual({p: data for p, (data, _) in snapshot(self.target).items()}, before)
         self.cli()
 
+    def test_prune_orphans_preserves_user_files_and_cleans_empty_dirs(self):
+        self.files['references/legacy/deep/old.md'] = b'old deep\n'
+        self.files['references/obsolete/nested/old2.md'] = b'old nested\n'
+        self.files['references/old-top.md'] = b'old top\n'
+        self.write_source()
+        # 首次同步携带 --prune 也应正常通过
+        self.cli('--prune')
+
+        # 用户在目标目录中自建的文件与空目录不得被误删
+        brand = self.vendor / 'brand-overrides.css'
+        brand.write_bytes(b':root { --color-primary: #1D4ED8; }\n')
+        note = self.vendor / 'local-notes.md'
+        note.write_bytes(b'# local note\n')
+        keep = self.vendor / 'references/legacy/keep.md'
+        keep.write_bytes(b'user keep\n')
+        custom_empty = self.vendor / 'custom-empty'
+        custom_empty.mkdir()
+
+        for removed in ('references/legacy/deep/old.md', 'references/obsolete/nested/old2.md', 'references/old-top.md'):
+            del self.files[removed]
+            (self.source / removed).unlink()
+        self.write_source()
+
+        before_dry = snapshot(self.target)
+        preview = self.cli('--dry-run', '--prune')
+        pruned_preview = {row['path']: (row['kind'], row['status']) for row in preview['files'] if row['kind'] == 'prune'}
+        self.assertEqual(pruned_preview, {
+            'docs/frontend-standard/references/legacy/deep/old.md': ('prune', 'removed'),
+            'docs/frontend-standard/references/obsolete/nested/old2.md': ('prune', 'removed'),
+            'docs/frontend-standard/references/old-top.md': ('prune', 'removed'),
+        })
+        self.assertEqual(snapshot(self.target), before_dry)
+
+        applied = self.cli('--prune')
+        self.assertEqual(applied, preview)
+        self.assertFalse((self.vendor / 'references/legacy/deep/old.md').exists())
+        self.assertFalse((self.vendor / 'references/legacy/deep').exists())
+        self.assertFalse((self.vendor / 'references/obsolete').exists())
+        self.assertFalse((self.vendor / 'references/old-top.md').exists())
+        self.assertTrue((self.vendor / 'references/legacy').is_dir())
+        self.assertEqual(keep.read_bytes(), b'user keep\n')
+        self.assertEqual(brand.read_bytes(), b':root { --color-primary: #1D4ED8; }\n')
+        self.assertEqual(note.read_bytes(), b'# local note\n')
+        self.assertTrue(custom_empty.is_dir())
+
+        # 二次运行 --prune 幂等且零报错
+        after_first = snapshot(self.target)
+        second = self.cli('--prune')
+        self.assertEqual({row['status'] for row in second['files']}, {'unchanged'})
+        self.assertFalse(any(row['kind'] == 'prune' for row in second['files']))
+        self.assertEqual(snapshot(self.target), after_first)
+        self.cli('--check')
+        self.cli('--check', check_source=False)
+
+        # --prune 与 --check 组合应返回参数错误（退出码 2）
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/sync.py'), '--target', str(self.target), '--check', '--prune'],
+            capture_output=True, text=True, encoding='utf-8',
+        )
+        self.assertEqual(proc.returncode, 2)
+
+        # 旧 MANIFEST 损坏时拒绝执行 --prune 且不删除任何文件
+        (self.vendor / sync.MANIFEST).write_bytes(b'corrupted manifest\n')
+        corrupted_snap = snapshot(self.target)
+        self.cli('--prune', code=1)
+        self.assertEqual(snapshot(self.target), corrupted_snap)
+
+    def test_prune_rollback_restores_deleted_files_on_failure(self):
+        self.files['references/obsolete/old.md'] = b'important old content\n'
+        self.write_source()
+        self.cli()
+        before = {path: data for path, (data, _) in snapshot(self.target).items()}
+
+        del self.files['references/obsolete/old.md']
+        (self.source / 'references/obsolete/old.md').unlink()
+        self.files['FRONTEND-SPEC.md'] += b'updated spec\n'
+        self.write_source()
+
+        replace = os.replace
+
+        def fail_manifest(src, dst):
+            if dst.name == sync.MANIFEST:
+                raise OSError('模拟清单写入失败')
+            replace(src, dst)
+
+        with patch.object(sync.os, 'replace', side_effect=fail_manifest), redirect_stdout(StringIO()):
+            code = sync.main(['--source', str(self.source), '--target', str(self.target), '--prune', '--json'])
+        self.assertEqual(code, 1)
+        self.assertEqual({p: data for p, (data, _) in snapshot(self.target).items()}, before)
+        self.assertFalse((self.target / sync.LOCK).exists())
+        self.cli('--prune')
+        self.assertFalse((self.vendor / 'references/obsolete').exists())
+
+    def test_profile_skill_excludes_agents_and_validates_vendor(self):
+        dest = '.agents/skills/frontend-standard'
+        skill_dir = self.target / dest
+        self.target.mkdir()
+        host_agents = self.target / 'AGENTS.md'
+        host_agents.write_bytes(b'# host project rules\n')
+
+        first = self.cli('--dest', dest, '--profile', 'skill', source=ROOT)
+        self.assertFalse((skill_dir / 'AGENTS.md').exists())
+        self.assertTrue((skill_dir / 'SKILL.md').is_file())
+        self.assertFalse((skill_dir / 'skills').exists())
+        # 未传 --agent-file 时不改写业务项目根 AGENTS.md
+        self.assertEqual(host_agents.read_bytes(), b'# host project rules\n')
+        self.assertFalse(any(row['kind'] == 'rules' for row in first['files']))
+
+        manifest_names = [line.split('  ')[1] for line in
+                          (skill_dir / sync.MANIFEST).read_text(encoding='utf-8').splitlines()]
+        self.assertNotIn('AGENTS.md', manifest_names)
+        self.assertNotIn('skills/frontend-standard/SKILL.md', manifest_names)
+        self.assertIn('SKILL.md', manifest_names)
+        self.assertEqual(len(manifest_names), 18)
+
+        before = snapshot(self.target)
+        # --check 无论是否传 --source 均自洽通过
+        self.cli('--dest', dest, '--profile', 'skill', '--check', source=ROOT)
+        self.cli('--dest', dest, '--profile', 'skill', '--check', check_source=False)
+        self.cli('--dest', dest, '--no-agent-files', '--check', check_source=False)
+        # 用 full 档案对照同一来源应报不一致
+        self.cli('--dest', dest, '--profile', 'full', '--no-agent-files', '--check', source=ROOT, code=1)
+
+        # 二次运行幂等
+        second = self.cli('--dest', dest, '--profile', 'skill', source=ROOT)
+        self.assertEqual({row['status'] for row in second['files']}, {'unchanged'})
+        self.assertEqual(snapshot(self.target), before)
+
+        # 目标目录内执行 validate.py --vendor --no-write 通过
+        proc = subprocess.run([sys.executable, 'validate.py', '--vendor', '--no-write'],
+                              cwd=skill_dir, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(snapshot(self.target), before)
+
+        # 显式传入 --agent-file 时按指定维护规则文件
+        self.cli('--dest', dest, '--profile', 'skill', '--agent-file', 'CLAUDE.md', source=ROOT)
+        claude = (self.target / 'CLAUDE.md').read_text(encoding='utf-8')
+        self.assertIn(dest + '/SKILL.md', claude)
+        self.assertEqual(host_agents.read_bytes(), b'# host project rules\n')
+        self.cli('--dest', dest, '--profile', 'skill', '--agent-file', 'CLAUDE.md', '--check', source=ROOT)
+        self.cli('--dest', dest, '--profile', 'skill', '--agent-file', 'CLAUDE.md', '--check', check_source=False)
+
+    def test_profile_skill_with_prune_migrates_from_full(self):
+        dest = '.agents/skills/frontend-standard'
+        skill_dir = self.target / dest
+        self.cli('--dest', dest, '--no-agent-files', source=ROOT)
+        self.assertTrue((skill_dir / 'AGENTS.md').is_file())
+        custom = skill_dir / 'brand-overrides.css'
+        custom.write_bytes(b':root { --color-link: #1D4ED8; }\n')
+
+        # 处于 full 副本时，用 --profile skill --check（即使不传 --source）也应检测到多余的 AGENTS.md
+        self.cli('--dest', dest, '--profile', 'skill', '--check', check_source=False, code=1)
+
+        preview = self.cli('--dest', dest, '--profile', 'skill', '--prune', '--dry-run', source=ROOT)
+        pruned = [row for row in preview['files'] if row['kind'] == 'prune']
+        self.assertEqual(pruned, [{'path': dest + '/AGENTS.md', 'kind': 'prune', 'status': 'removed'}])
+        self.assertTrue((skill_dir / 'AGENTS.md').is_file())
+
+        applied = self.cli('--dest', dest, '--profile', 'skill', '--prune', source=ROOT)
+        self.assertEqual(applied, preview)
+        self.assertFalse((skill_dir / 'AGENTS.md').exists())
+        self.assertFalse((self.target / 'AGENTS.md').exists())
+        self.assertEqual(custom.read_bytes(), b':root { --color-link: #1D4ED8; }\n')
+
+        self.cli('--dest', dest, '--profile', 'skill', '--check', source=ROOT)
+        self.cli('--dest', dest, '--profile', 'skill', '--check', check_source=False)
+        second = self.cli('--dest', dest, '--profile', 'skill', '--prune', source=ROOT)
+        self.assertEqual({row['status'] for row in second['files']}, {'unchanged'})
+        proc = subprocess.run([sys.executable, 'validate.py', '--vendor', '--no-write'],
+                              cwd=skill_dir, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    def test_profile_skill_check_detects_leftover_agents_on_disk(self):
+        dest = '.agents/skills/fs'
+        skill_dir = self.target / dest
+        # 先按 full 同步，再漏传 --prune 直接切到 --profile skill，导致磁盘残留 <dest>/AGENTS.md
+        self.cli('--dest', dest, '--no-agent-files', source=ROOT)
+        self.cli('--dest', dest, '--profile', 'skill', source=ROOT)
+        self.assertTrue((skill_dir / 'AGENTS.md').is_file())
+
+        # 无论是否传 --source，--profile skill --check 都必须检出磁盘残留的 <dest>/AGENTS.md
+        for check_source in (False, True):
+            with self.subTest(check_source=check_source):
+                res = self.cli('--dest', dest, '--profile', 'skill', '--check',
+                               check_source=check_source, source=ROOT, code=1)
+                self.assertIn(dest + '/AGENTS.md', ' '.join(res['errors']))
+
+        # 清理残留文件后，--profile skill --check 恢复通过
+        (skill_dir / 'AGENTS.md').unlink()
+        self.cli('--dest', dest, '--profile', 'skill', '--check', check_source=False)
+        self.cli('--dest', dest, '--profile', 'skill', '--check', source=ROOT)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -297,7 +297,7 @@ class FixtureTests(unittest.TestCase):
                 path.write_text(f'---\nname: frontend-standard\ndescription: {description}\n---\n{body}', encoding='utf-8')
                 self.fails('SKILL.md YAML frontmatter')
         path.write_text('---\nname: frontend-standard\ndescription: >-\n  设计与审查\n---\n' + body, encoding='utf-8')
-        self.passes('--no-write')
+        self.passes('--vendor', '--no-write')
 
     def test_quoted_yaml_comments(self):
         self.replace('SKILL.md', 'name: frontend-standard', 'name: "frontend-standard" # Skill 名称')
@@ -307,7 +307,7 @@ class FixtureTests(unittest.TestCase):
             with self.subTest(value=value):
                 path.write_text(re.sub(r'^description:.*$', lambda _: 'description: ' + value,
                                        original, flags=re.M), encoding='utf-8')
-                self.passes('--no-write')
+                self.passes('--vendor', '--no-write')
         self.replace('SKILL.md', '"frontend-standard" #', '"frontend-standard#额外内容" #')
         self.fails('SKILL.md YAML frontmatter')
 
@@ -322,10 +322,23 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(expected <= targets)
         for target in expected:
             self.assertTrue((canonical.parent / target).read_bytes())
+        manifest_names = [line.split('  ')[1] for line in
+                          (self.root / 'MANIFEST.sha256').read_text(encoding='utf-8').splitlines()]
+        self.assertNotIn('skills/frontend-standard/SKILL.md', manifest_names)
+        original = entry.read_text(encoding='utf-8')
         self.replace(entry, link, '../SKILL.md')
-        self.fails('Codex 插件入口链接到根 SKILL.md')
+        self.fails('插件桥接入口链接到根 SKILL.md')
+        entry.write_text(original, encoding='utf-8')
+        self.replace(entry, 'description: ', 'description: 不同的描述：')
+        self.fails('插件桥接入口 frontmatter 与根 SKILL.md 一致')
+        entry.write_text(original, encoding='utf-8')
+        dup = self.root / 'skills/extra/SKILL.md'
+        dup.parent.mkdir(parents=True, exist_ok=True)
+        dup.write_text(original, encoding='utf-8')
+        self.fails('skills/ 目录仅含唯一桥接入口')
+        shutil.rmtree(dup.parent)
         entry.unlink()
-        self.fails('Codex 插件入口名称与描述')
+        self.fails('插件桥接入口名称与描述')
         self.passes('--vendor', '--no-write')
 
     def test_plugin_json_and_fields(self):
@@ -345,10 +358,16 @@ class FixtureTests(unittest.TestCase):
                 path.write_bytes(original)
 
     def test_plugin_paths(self):
-        self.replace('.claude-plugin/plugin.json', '"./"', '"references/"')
-        self.fails('skills 指向根目录入口')
+        claude = json.loads((self.root / '.claude-plugin/plugin.json').read_text(encoding='utf-8'))
+        self.assertEqual(claude['skills'], './skills/')
+        for bad in ('"./"', '"."', '"references/"'):
+            with self.subTest(skills=bad):
+                original = (self.root / '.claude-plugin/plugin.json').read_text(encoding='utf-8')
+                self.replace('.claude-plugin/plugin.json', '"./skills/"', bad)
+                self.fails('skills 指向 ./skills/ 避免重复注册')
+                (self.root / '.claude-plugin/plugin.json').write_text(original, encoding='utf-8')
         self.replace('.agents/plugins/marketplace.json', '"path": "."', '"path": ".."')
-        self.fails('source 指向根目录入口')
+        self.fails('source 指向仓库根目录入口')
 
     def test_vendor_checks_core_without_plugin_manifests(self):
         for directory in ('.claude-plugin', '.agents', 'skills'):
@@ -364,9 +383,11 @@ class FixtureTests(unittest.TestCase):
         samples = {
             '本机绝对路径': ['/ho' + 'me/demo/src', '/Us' + 'ers/demo/src',
                          'C:' + r'\Users\demo\src', 'file:' + '///demo.txt'],
-            '私有域名': ['https://service.' + suffix for suffix in ['local', 'internal', 'corp', 'lan', 'intranet']],
+            '私有域名': ['https://service.' + suffix for suffix in
+                     ['local', 'internal', 'corp', 'lan', 'intranet', 'ts.' + 'net', 'home.' + 'arpa']],
             '内网或回环链接': ['[测试](http://' + host + ')' for host in
-                           ['10.1.2.3', '172.31.0.10', '192.168.1.1', '127.0.0.1', 'localhost', '[::1]']],
+                           ['10.1.2.3', '100.64.0.1', '100.127.255.254', '172.31.0.10',
+                            '192.168.1.1', '127.0.0.1', 'localhost', '[::1]']],
             '疑似密钥': ['ghp_' + 'A' * 36, 'sk-' + 'X' * 32, '-----BEGIN ' + 'RSA PRIVATE KEY-----',
                        'api_key=' + 'X' * 32],
         }
@@ -377,7 +398,12 @@ class FixtureTests(unittest.TestCase):
                     result = self.fails('公开安全扫描：' + label, '--vendor')
                     self.assertIn('.github/fixture.txt:2', result.stderr)
                     self.assertNotIn(value, result.stdout + result.stderr)
-        fixture.write_text('https://172.15.0.1/\nhttps://172.32.0.1/', encoding='utf-8')
+        fixture.write_text(
+            'https://172.15.0.1/\nhttps://172.32.0.1/\n'
+            'https://100.63.0.1/\nhttps://100.128.0.1/\n'
+            'https://example.ts.network/\nhttps://example.home.arpas/\n',
+            encoding='utf-8',
+        )
         self.passes('--vendor', '--no-write')
 
     def test_css_class_is_not_a_secret(self):
@@ -417,11 +443,13 @@ class SourceAuditTests(unittest.TestCase):
   <Button onClick={() => close()}>
     <CloseIcon />
   </Button>
+  <span className="bg-blue-600">标签</span>
 </>
 ''')
         self.write('panel.css', '''.notice {
   color: #aBc;
   background: hsla(var(--color-bg));
+  border-color: oklch(0.62 0.21 259);
 }
 .link:focus { outline: 0; }
 @media (hover: hover) {
@@ -435,18 +463,20 @@ input::placeholder { opacity: .5; }
         expected = {
             'raw-hex-color': ('panel.css', 2, 'High', '§3'),
             'hsl-wrap-var': ('panel.css', 3, 'Critical', '§3, §14'),
-            'outline-none-no-focus': ('panel.css', 5, 'Critical', '§6, §13'),
-            'active-scale': ('panel.css', 8, 'Medium', '§4, §6'),
-            'placeholder-opacity': ('panel.css', 11, 'Medium', '§3, §7'),
+            'raw-color-function': ('panel.css', 4, 'High', '§3, §14'),
+            'outline-none-no-focus': ('panel.css', 6, 'Critical', '§6, §13'),
+            'active-scale': ('panel.css', 9, 'Medium', '§4, §6'),
+            'placeholder-opacity': ('panel.css', 12, 'Medium', '§3, §7'),
             'control-uses-decorative-border': ('views/panel.tsx', 3, 'High', '§3, §6, §7'),
             'fixed-table-row-height': ('views/panel.tsx', 4, 'Medium', '§8'),
             'icon-button-no-label': ('views/panel.tsx', 5, 'Critical', '§6, §13'),
+            'tailwind-palette-color': ('views/panel.tsx', 8, 'High', '§3, §14'),
             'glassmorphism-backdrop': ('nav.html', 2, 'High', '§2, §2.3, §9'),
         }
         reference = (ROOT / 'references/code-audit.md').read_text(encoding='utf-8')
         self.assertEqual(set(expected), set(re.findall(r'^\| \x60([\w-]+)\x60 \|', reference, re.M)))
         report = self.audit(status=1)
-        self.assertEqual((report['filesScanned'], report['findingCount'], report['suppressedCount']), (3, 9, 0))
+        self.assertEqual((report['filesScanned'], report['findingCount'], report['suppressedCount']), (3, 11, 0))
         self.assertEqual({f['rule'] for f in report['findings']}, set(expected))
         result = validate(self.root, '--audit-src', str(self.src))
         self.assertEqual(result.returncode, 1)
@@ -457,9 +487,11 @@ input::placeholder { opacity: .5; }
                                  (path, line, severity, 'FRONTEND-SPEC.md ' + sections))
                 self.assertEqual(f['snippet'], (self.src / path).read_text(encoding='utf-8').splitlines()[line-1].strip())
                 self.assertTrue(f['message'] and f['hint'])
+                if f['rule'] == 'placeholder-opacity':
+                    self.assertIn('--color-text-placeholder', f['hint'])
                 self.assertIn('{path}:{line} [{severity}] {rule} ({spec}): {message} — {hint}'.format(**f),
                               result.stdout)
-        self.assertIn('扫描 3 个文件，命中 9 条，豁免 0 条', result.stdout)
+        self.assertIn('扫描 3 个文件，命中 11 条，豁免 0 条', result.stdout)
 
     def test_compliant_examples(self):
         self.write('panel.scss', '''#abc {
@@ -574,18 +606,209 @@ const c = <span className="backdrop-blur" />;
     def test_focus_resets_require_a_drawn_indicator(self):
         cases = [
             ('width.css', 'button:focus { outline: none }\nbutton:focus-visible { outline-width: 2px }', [1]),
-            ('color.html', '<button class="outline-none focus-visible:ring-red-500">保存</button>', [1]),
+            ('color.html', '<button class="outline-none focus-visible:ring-focus">保存</button>', [1]),
             ('pointer.css', 'button:focus:not(:focus-visible) { outline: none }', []),
             ('split.css', 'button:focus { outline: none }\n'
              'button:focus-visible { outline-style: solid; outline-width: 2px }', []),
-            ('ring.html', '<button class="outline-none focus-visible:ring-[2px] focus-visible:ring-red-500" />', []),
+            ('ring.html', '<button class="outline-none focus-visible:ring-[2px] focus-visible:ring-focus" />', []),
             ('descendant.css', 'button:not(:focus-visible) input:focus { outline: none }', [1]),
+            ('tw4-outline-2.html', '<button class="outline-none focus-visible:outline-2 focus-visible:outline-focus">保存</button>', []),
+            ('tw4-outline-1.html', '<button class="outline-none focus-visible:outline-1">保存</button>', []),
+            ('tw4-outline-px.html', '<button class="outline-none focus-visible:outline-[2px]">保存</button>', []),
+            ('tw4-outline-var.html', '<button class="outline-none focus-visible:outline-[var(--focus-width)]">保存</button>', []),
+            ('tw4-outline-len-var.html', '<button class="outline-none focus-visible:outline-[length:var(--focus-width)]">保存</button>', []),
+            ('tw4-outline-paren-len.html', '<button class="outline-none focus-visible:outline-(length:--focus-width)">保存</button>', []),
+            ('tw4-ring-paren-len.html', '<button class="outline-hidden focus-visible:ring-(length:--focus-width)">保存</button>', []),
+            ('tw4-outline-paren-color.html', '<button class="outline-none focus-visible:outline-(--color-focus)">保存</button>', [1]),
+            ('tw4-outline-0.html', '<button class="outline-none focus-visible:outline-0">保存</button>', [1]),
+            ('tw4-outline-offset.html', '<button class="outline-none focus-visible:outline-offset-2">保存</button>', [1]),
+            ('tw4-outline-color.html', '<button class="outline-none focus-visible:outline-focus">保存</button>', [1]),
+            ('tw4-hidden-bad.html', '<button class="outline-hidden">保存</button>', [1]),
+            ('tw4-hidden-focus.html', '<button class="focus:outline-hidden">保存</button>', [1]),
+            ('tw4-hidden-0.html', '<button class="outline-hidden focus-visible:outline-0">保存</button>', [1]),
+            ('tw4-hidden-ok.html', '<button class="outline-hidden focus-visible:outline-2 focus-visible:outline-offset-2">保存</button>', []),
+            ('css-style-none.css', 'button:focus { outline-style: none; }', [1]),
+            ('css-style-hidden.css', 'button { outline-style: hidden; }', [1]),
+            ('css-style-ok.css', 'button:focus { outline-style: none; }\nbutton:focus-visible { outline: 2px solid var(--color-focus); }', []),
+            ('css-style-split-ok.css', 'button:focus { outline-style: hidden; }\nbutton:focus-visible { outline-style: solid; outline-width: 2px; }', []),
+            ('css-style-pointer.css', 'button:focus:not(:focus-visible) { outline-style: none; }', []),
+            ('jsx-style-none.tsx', 'const b = <button style={{ outlineStyle: "none" }}>保存</button>;', [1]),
+            ('jsx-style-ok.tsx', 'const b = <button style={{ outlineStyle: "none" }} className="focus-visible:outline-2">保存</button>;', []),
         ]
         for name, source, lines in cases:
             with self.subTest(name=name):
                 report = self.audit(self.write(name, source), status=int(bool(lines)))
                 self.assertEqual([(f['rule'], f['line']) for f in report['findings']],
                                  [('outline-none-no-focus', line) for line in lines])
+        # focus-visible:outline-red-500 既不能算有效焦点补偿，又命中硬编码色板
+        bad_color = self.write('tw4-outline-palette.html',
+                               '<button class="outline-none focus-visible:outline-red-500">保存</button>')
+        report = self.audit(bad_color, status=1)
+        self.assertEqual({f['rule'] for f in report['findings']}, {'outline-none-no-focus', 'tailwind-palette-color'})
+
+    def test_icon_button_lucide_triggers_and_links(self):
+        bad = self.write('bad-icons.tsx', '''export const Bad = () => (
+  <div>
+    <Button size="icon"><Trash2 /></Button>
+    <IconButton><Settings className="h-4 w-4" /></IconButton>
+    <DialogTrigger><X className="size-4" /></DialogTrigger>
+    <DropdownMenuTrigger><MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" data-testid="more" /></DropdownMenuTrigger>
+    <PopoverTrigger><Filter color="currentColor" width={16} height={16} style={{ flexShrink: 0 }} /></PopoverTrigger>
+    <TooltipTrigger><Info /></TooltipTrigger>
+    <SheetTrigger><Menu /></SheetTrigger>
+    <AlertDialogTrigger><Trash2 /></AlertDialogTrigger>
+    <ContextMenuTrigger><MoreVertical /></ContextMenuTrigger>
+    <MenubarTrigger><Menu /></MenubarTrigger>
+    <SelectTrigger><ChevronDown /></SelectTrigger>
+    <DrawerTrigger><PanelRight /></DrawerTrigger>
+    <CustomPanelTrigger><Plus /></CustomPanelTrigger>
+    <Dialog.Trigger><X /></Dialog.Trigger>
+    <a href="/settings"><Settings /></a>
+    <Link href="/profile"><User className="size-4" /></Link>
+    <DialogTrigger asChild>
+      <Button size="icon"><Trash2 /></Button>
+    </DialogTrigger>
+    <DialogTrigger asChild={false}><X /></DialogTrigger>
+  </div>
+);
+''')
+        report = self.audit(bad, status=1)
+        expected_lines = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22]
+        self.assertEqual([(f['rule'], f['line']) for f in report['findings']],
+                         [('icon-button-no-label', line) for line in expected_lines])
+
+        good = self.write('good-icons.tsx', '''export const Good = () => (
+  <div>
+    <DialogTrigger asChild><Button aria-label="删除"><Trash2 /></Button></DialogTrigger>
+    <DropdownMenuTrigger asChild><Button><MoreHorizontal /> 更多</Button></DropdownMenuTrigger>
+    <PopoverTrigger aria-label="筛选"><Filter className="size-4" /></PopoverTrigger>
+    <TooltipTrigger aria-labelledby={tipId}><Info /></TooltipTrigger>
+    <Dialog.Trigger asChild><Button aria-label="关闭"><X /></Button></Dialog.Trigger>
+    <Button size="icon"><Trash2 /><span className="sr-only">删除</span></Button>
+    <Button><Trash2 /> 删除</Button>
+    <Button>{actionLabel}<Trash2 /></Button>
+    <a href="/settings" aria-label="系统设置"><Settings /></a>
+    <Link href="/settings"><Settings /> 设置</Link>
+    <SelectTrigger><SelectValue /></SelectTrigger>
+    <SelectTrigger><SelectValue placeholder="请选择" /></SelectTrigger>
+    <Button><Avatar src={url} alt="用户" /></Button>
+    <Button><FormattedMessage id="action.save" /></Button>
+    <Button><CustomSlot {...props} /></Button>
+  </div>
+);
+''')
+        self.assertEqual(self.audit(good)['findings'], [])
+
+    def test_raw_color_function_and_tailwind_palette_color(self):
+        self.write('tokens.css', ':root { --shadow: 0 2px 6px rgba(15, 23, 42, 0.2); --ink: oklch(0.6 0.2 250); }')
+        self.write('brand-overrides.css', ':root { --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.1); }')
+        self.write('colors.css', '''.a { color: rgb(15, 23, 42); }
+.b { background: rgba(15, 23, 42, 0.5); }
+.c { color: hsl(221, 83%, 53%); }
+.d { background: hsla(221, 83%, 53%, .5); }
+.e { border-color: oklch(0.62 0.21 259); }
+.f { color: oklab(0.62 -0.05 -0.15); }
+.g { color: hsl(var(--color-text)); }
+.h { color: rgb(15, 23, 42); } /* frontend-standard-ignore: raw-color-function (色板演示) */
+.ok1 { content: "rgb(15, 23, 42)"; }
+.ok2 { color: rgb(var(--rgb-channels) / 0.5); }
+.ok3 { color: oklch(from var(--color-primary) l c h / 0.5); }
+''')
+        self.write('colors.scss', '$accent: oklch(0.6 0.2 250);\n')
+        self.write('colors.less', '@accent: rgb(37, 99, 235);\n')
+        self.write('colors.tsx', '''const Card = styled.div`
+  background: oklab(0.5 -0.1 -0.1);
+`;
+const obj = { borderColor: 'rgb(10, 20, 30)' };
+const cls = cn("bg-[rgb(15,23,42)]", "text-[hsl(221,83%,53%)]");
+const view = <>
+  <div style={{ color: 'rgba(15, 23, 42, 0.8)' }} />
+  <div className="bg-[oklch(0.62_0.21_259)] bg-[rgb(15,23,42)] bg-[rgba(15,23,42,0.5)] text-[hsl(221,83%,53%)] shadow-[0_4px_12px_rgba(15,23,42,0.15)]" />
+  <div className="bg-blue-600 text-slate-500 border-gray-200 dark:bg-slate-900 hover:text-red-500 bg-slate-900/80" />
+  <div className="bg-white text-black ring-emerald-500 outline-amber-400 fill-rose-500 stroke-cyan-600" />
+  <div className="from-indigo-500 via-violet-500 to-fuchsia-500 divide-zinc-200 accent-teal-600 caret-sky-500 decoration-orange-500" />
+  <div className="border-b-stone-300 text-neutral-950 bg-lime-50 bg-yellow-300 bg-green-700 bg-purple-800 text-pink-400" />
+  {/* frontend-standard-ignore: tailwind-palette-color (文档色卡样本) */}
+  <div className="bg-blue-600 text-white" />
+  <div className="bg-transparent text-current border-inherit bg-surface text-muted-foreground border-control ring-[var(--color-focus)] text-sm divide-y decoration-2 from-0%" />
+</>;
+''')
+        report = self.audit(status=1)
+        self.assertEqual(report['suppressedCount'], 3)
+        by_file = {}
+        for f in report['findings']:
+            by_file.setdefault(f['path'], []).append((f['line'], f['rule']))
+        self.assertEqual(by_file['colors.css'], [
+            (1, 'raw-color-function'),
+            (2, 'raw-color-function'),
+            (3, 'raw-color-function'),
+            (4, 'raw-color-function'),
+            (5, 'raw-color-function'),
+            (6, 'raw-color-function'),
+            (7, 'hsl-wrap-var'),
+        ])
+        self.assertEqual(by_file['colors.scss'], [(1, 'raw-color-function')])
+        self.assertEqual(by_file['colors.less'], [(1, 'raw-color-function')])
+        self.assertEqual(by_file['colors.tsx'], [
+            (2, 'raw-color-function'),
+            (4, 'raw-color-function'),
+            (5, 'raw-color-function'),
+            (5, 'raw-color-function'),
+            (7, 'raw-color-function'),
+            *[(8, 'raw-color-function')] * 5,
+            *[(9, 'tailwind-palette-color')] * 6,
+            *[(10, 'tailwind-palette-color')] * 6,
+            *[(11, 'tailwind-palette-color')] * 7,
+            *[(12, 'tailwind-palette-color')] * 7,
+        ])
+        self.assertNotIn('tokens.css', by_file)
+        self.assertNotIn('brand-overrides.css', by_file)
+
+    def test_placeholder_slash_opacity_and_border_alias(self):
+        bad_ph = self.write('placeholder.tsx', '''const view = <>
+  <input className="placeholder:text-muted-foreground/50" />
+  <input className="placeholder:text-[var(--color-text-placeholder)]/60" />
+  <input className="dark:placeholder:text-text-placeholder/[0.5]" />
+  <input className="placeholder:text-slate-400/70" />
+  <input className="placeholder:text-text-placeholder/100 placeholder:text-text-placeholder/[1] placeholder:text-text-placeholder/[100%]" />
+  <input className="placeholder:text-sm/6 placeholder:text-[14px]/5 placeholder:text-text-placeholder" />
+</>;
+''')
+        ph_report = self.audit(bad_ph, status=1)
+        self.assertEqual([(f['line'], f['rule']) for f in ph_report['findings']], [
+            (2, 'placeholder-opacity'),
+            (3, 'placeholder-opacity'),
+            (4, 'placeholder-opacity'),
+            (5, 'placeholder-opacity'),
+            (5, 'tailwind-palette-color'),
+        ])
+
+        border_css = self.write('control-border.css', '''input { border: 1px solid var(--border); }
+.secondary-button { border-color: var(--border); }
+input.ok { border-width: var(--border-width); border-color: var(--color-control-border); }
+.divider { border-bottom: 1px solid var(--border); }
+''')
+        border_tsx = self.write('control-border.tsx', '''const view = <>
+  <Input className="border-[var(--border)]" />
+  <input style={{ borderColor: "var(--border)" }} />
+  <Input className="border-(--border)" />
+  <Input className="border-(--color-border)" />
+  <Input className="border-[var(--border,var(--color-border))]" />
+  <div className="border-[var(--border)] border-(--border)" />
+  <Input className="border-[var(--color-control-border)] border-(--color-control-border)" />
+</>;
+''')
+        self.assertEqual([(f['line'], f['rule']) for f in self.audit(border_css, status=1)['findings']], [
+            (1, 'control-uses-decorative-border'),
+            (2, 'control-uses-decorative-border'),
+        ])
+        self.assertEqual([(f['line'], f['rule']) for f in self.audit(border_tsx, status=1)['findings']], [
+            (2, 'control-uses-decorative-border'),
+            (3, 'control-uses-decorative-border'),
+            (4, 'control-uses-decorative-border'),
+            (5, 'control-uses-decorative-border'),
+            (6, 'control-uses-decorative-border'),
+        ])
 
     def test_jsx_in_attribute_expressions(self):
         path = self.write('panel.tsx', '''const view = <Layout side={<Panel footer={
