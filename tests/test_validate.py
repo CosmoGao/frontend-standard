@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from validate import base_values, contrast, css_blocks
+from validate import apca_contrast, base_values, contrast, css_blocks
 
 REPORTS = ('VALIDATION.md', 'validation-results.json')
 
@@ -47,26 +47,65 @@ class RepositoryTests(unittest.TestCase):
             else:
                 enhanced.append((selectors, body))
 
+        surfaces = ('bg', 'surface', 'surface-subtle', 'surface-elevated', 'surface-hover', 'surface-active')
         for theme in (None, 'light', 'dark'):
             with self.subTest(theme=theme):
                 base, _ = base_values(blocks, theme)
                 more, _ = base_values(enhanced, theme)
                 self.assertEqual(more['--focus-width'], '3px')
                 self.assertEqual(more['--focus-offset'], '2px')
-                for surface in ('bg', 'surface', 'surface-hover', 'surface-active'):
+                for surface in surfaces:
                     background = more['--color-' + surface]
-                    border_ratio = contrast(more['--color-control-border'], background)
-                    self.assertGreater(border_ratio, contrast(base['--color-control-border'], background))
-                    self.assertGreaterEqual(border_ratio, 3)
+                    base_cb = contrast(base['--color-control-border'], base['--color-' + surface])
+                    more_cb = contrast(more['--color-control-border'], background)
+                    more_hover = contrast(more['--color-control-border-hover'], background)
+                    more_active = contrast(more['--color-control-border-active'], background)
+                    self.assertGreater(more_cb, base_cb)
+                    self.assertGreater(more_hover, more_cb)
+                    self.assertGreater(more_active, more_hover)
+                    self.assertGreaterEqual(more_cb, 4.5)
                     self.assertGreaterEqual(contrast(more['--color-focus'], background), 3)
+
+    def test_apca_reference_vectors(self):
+        vectors = [
+            ('#000000', '#FFFFFF', 106.04),
+            ('#FFFFFF', '#000000', -107.88),
+            ('#888888', '#FFFFFF', 63.06),
+            ('#FFFFFF', '#888888', -68.54),
+            ('#111111', '#111111', 0.0),
+            ('#010101', '#000000', 0.0),
+        ]
+        for fg, bg, expected in vectors:
+            with self.subTest(fg=fg, bg=bg):
+                self.assertAlmostEqual(apca_contrast(fg, bg), expected, places=2)
 
     def test_repository(self):
         result = validate(ROOT, '--no-write')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         counts = json.loads(result.stdout)
-        self.assertEqual((counts['contrastPass'], counts['contrastTests']), (166, 166))
+        self.assertEqual((counts['contrastPass'], counts['contrastTests']), (382, 382))
         self.assertEqual(counts['structuralPass'], counts['structuralChecks'])
-        self.assertGreater(counts['structuralChecks'], 272)
+        self.assertGreaterEqual(counts['structuralChecks'], 400)
+
+        data = json.loads((ROOT / 'tokens.json').read_text(encoding='utf-8'))
+        self.assertEqual(data['meta']['version'], '2.0')
+        self.assertEqual(data['meta']['format'], 'project-semantic-tokens-v2')
+        self.assertTrue(data['shared']['font-mono'].startswith('"IBM Plex Mono", ui-monospace'))
+        for key in ('duration-slow', 'ease-out', 'ease-in', 'ease-standard'):
+            self.assertIn(key, data['shared'])
+        for theme in ('light', 'dark'):
+            color_keys = {k for k in data['themes'][theme] if not k.startswith('shadow-')}
+            shadow_keys = {k for k in data['themes'][theme] if k.startswith('shadow-')}
+            self.assertEqual(len(color_keys), 63)
+            self.assertEqual(shadow_keys, {'shadow-card', 'shadow-sm', 'shadow-overlay'})
+
+        report = json.loads((ROOT / REPORTS[1]).read_text(encoding='utf-8'))
+        self.assertEqual(len(report['results']), 382)
+        self.assertEqual({r['mode'] for r in report['results']}, {'default', 'prefers-contrast: more'})
+        for row in report['results']:
+            for field in ('apcaLc', 'apcaRequired', 'wcagPass', 'apcaPass', 'mode'):
+                self.assertIn(field, row)
+            self.assertTrue(row['pass'])
 
 
 class FixtureTests(unittest.TestCase):
@@ -138,25 +177,34 @@ class FixtureTests(unittest.TestCase):
         data = json.loads((self.root / 'tokens.json').read_text(encoding='utf-8'))
         colors = data['themes']['light']
         colors['text'] = colors['control-border'] = colors['bg']
+        # 深色 text-muted 使用旧版 #94A3B8：在 surface 上 WCAG ≥4.5 通过但 APCA <60 失败。
+        data['themes']['dark']['text-muted'] = '#94A3B8'
         self.write_json('tokens.json', data)
         result = validate(self.root)
         self.assertEqual(result.returncode, 1, result.stdout)
         report = json.loads((self.root / REPORTS[1]).read_text(encoding='utf-8'))
         failed = {(row['foreground'], row['required']) for row in report['results']
-                  if row['background'] == 'bg' and not row['pass']}
+                  if row['theme'] == 'light' and row['mode'] == 'default' and row['background'] == 'bg' and not row['pass']}
         self.assertIn(('text', 4.5), failed)
         self.assertIn(('control-border', 3), failed)
+        apca_only = [row for row in report['results']
+                     if row['theme'] == 'dark' and row['foreground'] == 'text-muted'
+                     and row['background'] == 'surface']
+        self.assertEqual(len(apca_only), 1)
+        self.assertTrue(apca_only[0]['wcagPass'])
+        self.assertFalse(apca_only[0]['apcaPass'])
+        self.assertFalse(apca_only[0]['pass'])
 
     def test_conditional_css_does_not_replace_base(self):
-        override = '\n@media (prefers-contrast: more) { :root[data-theme="dark"] { --color-bg: black; } }\n'
+        override = '\n@media (min-width: 1200px) { :root[data-theme="dark"] { --color-bg: black; } }\n'
         self.append('tokens.css', override)
         self.passes('--no-write')
-        self.replace('tokens.css', '--color-bg: #0F172A;', '/* --color-bg: #0F172A; */')
+        self.replace('tokens.css', '--color-bg: #0B1120;', '/* --color-bg: #0B1120; */')
         self.fails('dark: CSS 颜色与 JSON 完全一致')
 
     def test_theme_defined_only_inside_media(self):
         name = 'tokens.css'
-        self.replace(name, ':root[data-theme="dark"] {', '@media (prefers-contrast: more) {\n:root[data-theme="dark"] {')
+        self.replace(name, ':root[data-theme="dark"] {', '@media (min-width: 1200px) {\n:root[data-theme="dark"] {')
         self.append(name, '\n}\n')
         self.fails('dark: CSS 颜色与 JSON 完全一致')
 
@@ -165,12 +213,43 @@ class FixtureTests(unittest.TestCase):
         self.append(name, '\n:root { --control-h: 24px; }\n')
         self.fails('共享 control-h CSS/JSON一致')
         self.append(name, ':root { --control-h: 25px; --control-h:36px }\n')
-        self.append(name, '@media (prefers-contrast: more) { :root { --control-h: 44px; } }\n')
+        self.append(name, '@media (min-width: 1200px) { :root { --control-h: 44px; } }\n')
         self.passes('--no-write')
         self.append(name, ':root[data-theme="dark"] { --control-h:24px }\n')
         self.fails('共享 control-h CSS/JSON一致')
         self.append(name, ':root { --control-h: 36px !important; --control-h: 24px; }\n')
         self.passes('--no-write')
+
+    def test_v2_shadows_media_and_monotonicity(self):
+        original_css = (self.root / 'tokens.css').read_text(encoding='utf-8')
+        original_json = (self.root / 'tokens.json').read_text(encoding='utf-8')
+
+        self.replace('tokens.css', '--shadow-sm: 0 1px 2px #02061766, inset 0 1px 0 #FFFFFF0D;', '--shadow-sm: none;')
+        self.fails('dark: CSS 阴影与 JSON 完全一致')
+        (self.root / 'tokens.css').write_text(original_css, encoding='utf-8')
+
+        self.replace('tokens.css', '--duration-slow: 0ms;', '')
+        self.fails('media(prefers-reduced-motion: reduce) CSS 与 JSON 双向完全一致')
+        (self.root / 'tokens.css').write_text(original_css, encoding='utf-8')
+
+        self.append('tokens.css', '\n@media (prefers-contrast: more) { :root[data-theme="dark"] { --color-bg: #000000; } }\n')
+        self.fails('media(prefers-contrast: more) CSS 与 JSON 双向完全一致')
+        (self.root / 'tokens.css').write_text(original_css, encoding='utf-8')
+
+        # 破坏 prefers-contrast: more 下的单调递增关系（JSON 与 CSS 同步修改）
+        self.replace('tokens.css', '--color-control-border-hover: #334155;\n    --color-control-border-active: #0F172A;',
+                     '--color-control-border-hover: #475569;\n    --color-control-border-active: #0F172A;')
+        data = json.loads(original_json)
+        data['media']['prefers-contrast: more']['themes']['light']['control-border-hover'] = '#475569'
+        self.write_json('tokens.json', data)
+        self.fails('light 高对比 surface: control-border-hover > control-border')
+        (self.root / 'tokens.css').write_text(original_css, encoding='utf-8')
+        (self.root / 'tokens.json').write_text(original_json, encoding='utf-8')
+
+        data = json.loads(original_json)
+        data['shared']['font-size-body'] = '14px'
+        self.write_json('tokens.json', data)
+        self.fails('基线尺寸 font-size-body')
 
     def test_metadata_and_deterministic_reports(self):
         data = json.loads((self.root / 'tokens.json').read_text(encoding='utf-8'))
@@ -625,6 +704,205 @@ const accent = { color: "#def" };
             self.assertTrue(result.stderr)
             self.assertFalse(result.stdout)
         self.assertEqual(before, snapshot())
+
+
+class BrandOverrideTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.tmp = Path(temp.name)
+        self.root = self.tmp / 'standard'
+        shutil.copytree(ROOT, self.root, ignore=shutil.ignore_patterns('.git', '__pycache__'))
+
+    def write(self, name, content):
+        path = self.tmp / name
+        path.write_text(content, encoding='utf-8')
+        return path
+
+    def run_brand(self, path, *extra):
+        return validate(self.root, '--brand', str(path), *extra)
+
+    def test_valid_css_overrides_all_selector_forms(self):
+        css = self.write('brand-overrides.css', '''
+/* 业务品牌覆写示例 */
+:root {
+  --color-primary: #1d4ed8;
+  --color-primary-hover: #1e40af;
+  --color-primary-active: #1e3a8a;
+  --radius-control: 6px;
+}
+html[data-theme="light"] {
+  --color-link: #1d4ed8;
+}
+[data-theme="dark"] {
+  --color-primary: #2968ee;
+  --color-primary-hover: #2f6df1;
+  --color-primary-active: #2c6bef;
+}
+:root[data-theme='dark'] {
+  --color-link: #93c5fd;
+}
+@media (prefers-contrast: more) {
+  :root, [data-theme="light"] {
+    --color-control-border: #334155;
+    --color-control-border-hover: #1e293b;
+    --color-control-border-active: #0f172a;
+  }
+  html[data-theme=dark] {
+    --color-control-border: #9fb0c4;
+    --color-control-border-hover: #cbd5e1;
+    --color-control-border-active: #f8fafc;
+  }
+}
+''')
+        result = self.run_brand(css, '--json')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertTrue(report['pass'])
+        self.assertEqual((report['contrastPass'], report['contrastTests']), (382, 382))
+        self.assertEqual(report['overrides']['light']['primary'], '#1D4ED8')
+        self.assertEqual(report['overrides']['light']['link'], '#1D4ED8')
+        self.assertEqual(report['overrides']['dark']['primary'], '#2968EE')
+        self.assertEqual(report['overrides']['dark']['link'], '#93C5FD')
+        self.assertEqual(report['overrides']['prefersContrastMore']['light']['control-border'], '#334155')
+        self.assertEqual(report['overrides']['prefersContrastMore']['dark']['control-border-active'], '#F8FAFC')
+
+        plain = self.run_brand(css)
+        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
+        self.assertTrue(json.loads(plain.stdout)['pass'])
+
+    def test_valid_json_shapes(self):
+        cases = [
+            ('project-brand.json', ROOT / 'project-brand.json'),
+            ('theme-overrides.json', self.write('theme-overrides.json', json.dumps({
+                'themeOverrides': {
+                    'light': {'primary': '#1d4ed8', 'link': '#1d4ed8'},
+                    'dark': {'primary': '#2968ee'},
+                },
+            }))),
+            ('direct.json', self.write('direct.json', json.dumps({
+                'light': {'primary': '#1D4ED8'},
+                'dark': {'link': '#93C5FD'},
+            }))),
+            ('themes-wrapper.json', self.write('themes-wrapper.json', json.dumps({
+                'themes': {'light': {'primary': '#1D4ED8'}, 'dark': {'primary': '#2968EE'}},
+                'media': {
+                    'prefers-contrast: more': {
+                        'themes': {
+                            'light': {'control-border': '#334155', 'control-border-hover': '#1E293B', 'control-border-active': '#0F172A'},
+                        },
+                    },
+                },
+            }))),
+        ]
+        for label, path in cases:
+            with self.subTest(label=label):
+                result = self.run_brand(path, '--json')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertTrue(report['pass'])
+                self.assertEqual(report['contrastPass'], 382)
+
+    def test_captures_wcag_apca_and_monotonicity_failures(self):
+        # 1) 浅色 WCAG + APCA 同时失败
+        bad_light = self.write('bad-light.css', ':root { --color-primary: #93C5FD; }\n')
+        res = self.run_brand(bad_light, '--json')
+        self.assertEqual(res.returncode, 1)
+        report = json.loads(res.stdout)
+        self.assertFalse(report['pass'])
+        primary_row = next(r for r in report['failed'] if r.get('foreground') == 'primary-fg' and r.get('background') == 'primary')
+        self.assertFalse(primary_row['wcagPass'])
+        self.assertFalse(primary_row['apcaPass'])
+
+        # 2) 深色 WCAG 通过但 APCA 失败（text-muted 回退到 #94A3B8）
+        bad_apca = self.write('bad-apca.css', '[data-theme="dark"] { --color-text-muted: #94A3B8; }\n')
+        res = self.run_brand(bad_apca, '--json')
+        self.assertEqual(res.returncode, 1)
+        report = json.loads(res.stdout)
+        self.assertFalse(report['pass'])
+        muted_row = next(r for r in report['failed'] if r.get('theme') == 'dark'
+                         and r.get('foreground') == 'text-muted' and r.get('background') == 'surface')
+        self.assertTrue(muted_row['wcagPass'])
+        self.assertFalse(muted_row['apcaPass'])
+
+        # 3) 深色实心主按钮在 surface-elevated 上低于 3:1
+        bad_solid = self.write('bad-solid.json', json.dumps({'dark': {'primary': '#1D4ED8'}}))
+        res = self.run_brand(bad_solid, '--json')
+        self.assertEqual(res.returncode, 1)
+        report = json.loads(res.stdout)
+        elev_row = next(r for r in report['failed'] if r.get('theme') == 'dark'
+                        and r.get('foreground') == 'primary' and r.get('background') == 'surface-elevated')
+        self.assertFalse(elev_row['wcagPass'])
+
+        # 4) 高对比单调性退化
+        bad_more = self.write('bad-more.css', '''
+@media (prefers-contrast: more) {
+  :root[data-theme="light"] {
+    --color-control-border: #334155;
+    --color-control-border-hover: #475569;
+  }
+}
+''')
+        res = self.run_brand(bad_more, '--json')
+        self.assertEqual(res.returncode, 1)
+        report = json.loads(res.stdout)
+        self.assertTrue(any('control-border-hover > control-border' in item.get('check', '') for item in report['failed']))
+
+    def test_invalid_color_literals_exit_1(self):
+        cases = [
+            ('short-hex.css', ':root { --color-primary: #123; }\n'),
+            ('named.css', ':root { --color-primary: blue; }\n'),
+            ('rgb.css', '[data-theme="dark"] { --color-link: rgb(100, 150, 255); }\n'),
+            ('bad-hex.css', ':root { --color-text: #GGGGGG; }\n'),
+            ('alpha-non-overlay.css', ':root { --color-primary: #2563EB80; }\n'),
+            ('non-string.json', json.dumps({'light': {'primary': 123456}})),
+        ]
+        for name, content in cases:
+            with self.subTest(name=name):
+                path = self.write(name, content)
+                res = self.run_brand(path, '--json')
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                report = json.loads(res.stdout)
+                self.assertFalse(report['pass'])
+                self.assertTrue(any('合法 sRGB HEX' in item.get('check', '') for item in report['failed']))
+
+    def test_brand_read_only_and_cli_errors(self):
+        for name in REPORTS:
+            (self.root / name).write_bytes(b'sentinel')
+
+        def snapshot():
+            return {p.relative_to(self.root): (p.read_bytes(), p.stat().st_mtime_ns)
+                    for p in self.root.rglob('*') if p.is_file()}
+
+        before = snapshot()
+        good = self.write('good.css', ':root { --color-primary: #1D4ED8; }\n')
+        bad = self.write('bad.css', ':root { --color-primary: #93C5FD; }\n')
+        self.assertEqual(self.run_brand(good, '--json').returncode, 0)
+        self.assertEqual(self.run_brand(bad).returncode, 1)
+        self.assertEqual(snapshot(), before)
+
+        bad_json = self.write('malformed.json', '{not json')
+        unknown_json = self.write('unknown.json', json.dumps({'foo': 'bar'}))
+        bad_css = self.write('malformed.css', ':root { --color-primary: #1D4ED8;')
+        garbage_css = self.write('garbage.css', 'not valid css at all')
+        wrong_ext = self.write('brand.txt', ':root {}')
+        for flags in [
+            ('--brand', str(self.tmp / 'missing.css')),
+            ('--brand', str(self.tmp)),
+            ('--brand', str(wrong_ext)),
+            ('--brand', str(bad_json)),
+            ('--brand', str(unknown_json)),
+            ('--brand', str(bad_css)),
+            ('--brand', str(garbage_css)),
+            ('--brand',),
+            ('--brand', str(good), '--audit-src', str(self.root)),
+        ]:
+            with self.subTest(flags=flags):
+                res = validate(self.root, *flags)
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertTrue(res.stderr)
+                self.assertFalse(res.stdout)
+        self.assertEqual(snapshot(), before)
 
 
 if __name__ == '__main__':
