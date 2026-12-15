@@ -15,8 +15,8 @@ from urllib.parse import urlsplit
 
 
 REFERENCE_FILES = (
-    'references/ai-ux.md', 'references/code-audit.md', 'references/motion-and-typography.md',
-    'references/review-guide.md', 'references/writing-and-craft.md',
+    'references/ai-ux.md', 'references/archetypes-and-theming.md', 'references/code-audit.md',
+    'references/motion-and-typography.md', 'references/review-guide.md', 'references/writing-and-craft.md',
 )
 DISTRIBUTION_FILES = (
     'AGENTS.md', 'AI-INSTRUCTIONS.md', 'CHANGELOG.md', 'CHECKLIST.md', 'FRONTEND-SPEC.md',
@@ -447,10 +447,10 @@ def check_skill(root, check):
     check('SKILL.md 存在', path.is_file())
     meta = skill_metadata(skill)
     check('SKILL.md YAML frontmatter 名称与描述', meta.get('name') == 'frontend-standard' and meta.get('description'))
-    check('SKILL.md 总行数 ≤450', len(skill.splitlines()) <= 450)
+    check('SKILL.md 总行数 ≤400', len(skill.splitlines()) <= 400)
     indexed = set(re.findall(r'\breferences/[\w./-]+\.md\b', skill))
     available = {p.relative_to(root).as_posix() for p in (root / 'references').rglob('*.md') if p.is_file()}
-    check('SKILL.md 索引五份专项参考', indexed.issuperset(REFERENCE_FILES))
+    check('SKILL.md 索引六份专项参考', indexed.issuperset(REFERENCE_FILES))
     for name in sorted(indexed | available):
         check(f'{name} 在 SKILL.md 中有索引', name in indexed)
         check(f'{name} 存在且非空', name in available and read_text(root, name).strip())

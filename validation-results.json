@@ -4,8 +4,8 @@
   "scope": "计划中合法 token 组合（含 prefers-contrast: more 高对比覆盖），不检查 DOM、真实背景叠加、焦点几何、屏幕阅读器或整站合规",
   "contrastTests": 382,
   "contrastPass": 382,
-  "structuralChecks": 409,
-  "structuralPass": 409,
+  "structuralChecks": 411,
+  "structuralPass": 411,
   "results": [
     {
       "theme": "light",
@@ -7642,11 +7642,11 @@
       "pass": true
     },
     {
-      "check": "SKILL.md 总行数 ≤450",
+      "check": "SKILL.md 总行数 ≤400",
       "pass": true
     },
     {
-      "check": "SKILL.md 索引五份专项参考",
+      "check": "SKILL.md 索引六份专项参考",
       "pass": true
     },
     {
@@ -7655,6 +7655,14 @@
     },
     {
       "check": "references/ai-ux.md 存在且非空",
+      "pass": true
+    },
+    {
+      "check": "references/archetypes-and-theming.md 在 SKILL.md 中有索引",
+      "pass": true
+    },
+    {
+      "check": "references/archetypes-and-theming.md 存在且非空",
       "pass": true
     },
     {

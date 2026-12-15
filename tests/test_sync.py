@@ -423,7 +423,7 @@ class SyncTests(unittest.TestCase):
         self.assertNotIn('AGENTS.md', manifest_names)
         self.assertNotIn('skills/frontend-standard/SKILL.md', manifest_names)
         self.assertIn('SKILL.md', manifest_names)
-        self.assertEqual(len(manifest_names), 18)
+        self.assertEqual(len(manifest_names), 19)
 
         before = snapshot(self.target)
         # --check 无论是否传 --source 均自洽通过

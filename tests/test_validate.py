@@ -32,9 +32,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(names, [
             'AGENTS.md', 'AI-INSTRUCTIONS.md', 'CHANGELOG.md', 'CHECKLIST.md', 'FRONTEND-SPEC.md',
             'LICENSE', 'README.md', 'SKILL.md', 'VALIDATION.md', 'project-brand.json',
-            'references/ai-ux.md', 'references/code-audit.md', 'references/motion-and-typography.md',
-            'references/review-guide.md', 'references/writing-and-craft.md', 'tokens.css',
-            'tokens.json', 'validate.py', 'validation-results.json',
+            'references/ai-ux.md', 'references/archetypes-and-theming.md', 'references/code-audit.md',
+            'references/motion-and-typography.md', 'references/review-guide.md', 'references/writing-and-craft.md',
+            'tokens.css', 'tokens.json', 'validate.py', 'validation-results.json',
         ])
 
     def test_prefers_more_contrast(self):
@@ -283,10 +283,10 @@ class FixtureTests(unittest.TestCase):
         name = 'SKILL.md'
         lines = (self.root / name).read_text(encoding='utf-8').splitlines()
         self.assertLessEqual(len(lines), 400)
-        self.append(name, '正文\n' * (450 - len(lines)))
+        self.append(name, '正文\n' * (400 - len(lines)))
         self.passes('--no-write')
         self.append(name, '正文\n')
-        self.fails('SKILL.md 总行数 ≤450')
+        self.fails('SKILL.md 总行数 ≤400')
 
     def test_invalid_frontmatter(self):
         path = self.root / 'SKILL.md'
