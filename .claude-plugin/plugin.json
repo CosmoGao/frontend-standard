@@ -6,5 +6,5 @@
   "repository": "https://github.com/CosmoGao/frontend-standard",
   "homepage": "https://github.com/CosmoGao/frontend-standard",
   "keywords": ["frontend", "design-review", "accessibility"],
-  "skills": "./"
+  "skills": "./skills/"
 }

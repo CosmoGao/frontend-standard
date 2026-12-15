@@ -26,6 +26,10 @@ SPEC = 'FRONTEND-SPEC.md'
 BEGIN = b'<!-- frontend-standard:begin -->'
 END = b'<!-- frontend-standard:end -->'
 LOCK = '.frontend-standard-sync.lock'
+PROFILE_EXCLUDES = {
+    'full': frozenset(),
+    'skill': frozenset({Path('AGENTS.md')}),
+}
 
 
 def relative(name):
@@ -58,24 +62,50 @@ def read_regular(path):
     return path.read_bytes()
 
 
-def package(read):
-    raw = read(Path(MANIFEST))
-    files = {}
-    for number, line in enumerate(raw.decode('utf-8').splitlines(), 1):
+def parse_manifest(raw):
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError as error:
+        raise ValueError(f'{MANIFEST} 无法按 UTF-8 解码：{error}') from error
+    entries = {}
+    for number, line in enumerate(text.splitlines(), 1):
         match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
         if not match:
             raise ValueError(f'{MANIFEST} 第 {number} 行格式无效')
         name = relative(match[2])
-        if name in files or name in (Path('.'), Path(MANIFEST)):
+        if name in entries or name in (Path('.'), Path(MANIFEST)):
             raise ValueError(f'{MANIFEST} 条目重复或无效：{name}')
+        entries[name] = match[1].lower()
+    if Path(SPEC) not in entries:
+        raise ValueError(f'{MANIFEST} 缺少 {SPEC} 条目')
+    return entries
+
+
+def package(read):
+    raw = read(Path(MANIFEST))
+    entries = parse_manifest(raw)
+    files = {}
+    for name, expected in entries.items():
         data = read(name)
-        if sha256(data).hexdigest() != match[1].lower():
+        if sha256(data).hexdigest() != expected:
             raise ValueError(f'{name} 的 SHA-256 与 {MANIFEST} 不一致')
         files[name] = data
-    if Path(SPEC) not in files:
-        raise ValueError(f'{MANIFEST} 缺少 {SPEC} 条目')
     files[Path(MANIFEST)] = raw
     return files
+
+
+def apply_profile(files, profile):
+    excluded = PROFILE_EXCLUDES[profile]
+    if not excluded:
+        return files
+    filtered = {name: data for name, data in files.items() if name not in excluded and name != Path(MANIFEST)}
+    lines = []
+    for line in files[Path(MANIFEST)].decode('utf-8').splitlines():
+        match = re.fullmatch(r'([0-9a-fA-F]{64}) [ *](.+)', line)
+        if match and relative(match[2]) not in excluded:
+            lines.append(line + '\n')
+    filtered[Path(MANIFEST)] = ''.join(lines).encode('utf-8')
+    return filtered
 
 
 def local_package(root):
@@ -164,10 +194,12 @@ class Change:
     name: Path
     kind: str
     before: Optional[bytes]
-    after: bytes
+    after: Optional[bytes]
 
     @property
     def status(self):
+        if self.after is None:
+            return 'removed'
         if self.before is None:
             return 'added'
         return 'unchanged' if self.before == self.after else 'updated'
@@ -178,18 +210,49 @@ def existing(path):
 
 
 def plan(args, root, dest, files):
-    agents = [] if args.no_agent_files else args.agent_file or ['AGENTS.md']
+    if args.no_agent_files:
+        agents = []
+    elif args.agent_file:
+        agents = args.agent_file
+    elif args.profile == 'skill':
+        agents = []
+    else:
+        agents = ['AGENTS.md']
     agent_paths = dict.fromkeys(map(relative, agents))
     # 跳过受管块也要保护项目根规则，比较路径时兼容大小写不敏感的文件系统。
     protected = {PureWindowsPath('AGENTS.md'), PureWindowsPath('CLAUDE.md'),
                  *map(PureWindowsPath, agent_paths)}
-    changes = {}
-    for name, data in files.items():
-        rel = dest / name
+
+    def check_protected(rel, label):
         output = PureWindowsPath(rel)
         if any(output == rule or rule in output.parents or output in rule.parents for rule in protected):
-            raise ValueError(f'规则文件与分发文件路径重叠：{rel}')
+            raise ValueError(f'规则文件与{label}路径重叠：{rel}')
+
+    prune_files = []
+    if args.prune:
+        old_manifest = existing(local_path(root, dest / MANIFEST))
+        if old_manifest is not None:
+            old_entries = parse_manifest(old_manifest)
+            prune_files = sorted(set(old_entries) - set(files))
+
+    changes = {}
+    manifest_key = Path(MANIFEST)
+    for name, data in files.items():
+        if name == manifest_key:
+            continue
+        rel = dest / name
+        check_protected(rel, '分发文件')
         changes[rel] = Change(rel, 'vendor', existing(local_path(root, rel)), data)
+    for name in prune_files:
+        rel = dest / name
+        check_protected(rel, '待清理文件')
+        before = existing(local_path(root, rel))
+        if before is not None:
+            changes[rel] = Change(rel, 'prune', before, None)
+    if manifest_key in files:
+        rel = dest / manifest_key
+        check_protected(rel, '分发文件')
+        changes[rel] = Change(rel, 'vendor', existing(local_path(root, rel)), files[manifest_key])
     body = rules(dest, files)
     for name in agent_paths:
         before = existing(local_path(root, name))
@@ -213,7 +276,20 @@ def replace_file(path, data):
         os.replace(new, path)
 
 
-def apply(root, changes):
+def cleanup_empty_dirs(dest_root, pruned_paths):
+    for path in pruned_paths:
+        current = path.parent
+        while current != dest_root and dest_root in current.parents:
+            if current.is_symlink() or not current.is_dir():
+                break
+            try:
+                current.rmdir()
+            except OSError:
+                break
+            current = current.parent
+
+
+def apply(root, changes, dest=None):
     if all(change.status == 'unchanged' for change in changes):
         return
     root.mkdir(parents=True, exist_ok=True)
@@ -223,22 +299,36 @@ def apply(root, changes):
     except FileExistsError:
         raise ValueError(f'同步锁已存在：{lock}。若上次同步中断，确认进程结束后可移除空锁目录。') from None
     applied = []
+    pruned_paths = []
     try:
         for change in changes:
             path = local_path(root, change.name)
             if existing(path) != change.before:
                 raise ValueError(f'文件在规划后发生变更，请重试：{change.name}')
-            if change.status != 'unchanged':
+            if change.status == 'removed':
+                mode = stat.S_IMODE(path.stat().st_mode)
+                path.unlink()
+                applied.append((path, change, mode))
+                pruned_paths.append(path)
+            elif change.status != 'unchanged':
                 replace_file(path, change.after)
-                applied.append((path, change))
+                applied.append((path, change, None))
     except (OSError, ValueError):
-        for path, change in reversed(applied):
-            if existing(path) == change.after:
+        for path, change, mode in reversed(applied):
+            if change.status == 'removed':
+                if existing(path) is None:
+                    replace_file(path, change.before)
+                    if mode is not None:
+                        path.chmod(mode)
+            elif existing(path) == change.after:
                 if change.before is None:
                     path.unlink()
                 else:
                     replace_file(path, change.before)
         raise
+    else:
+        if pruned_paths and dest is not None:
+            cleanup_empty_dirs(local_path(root, dest), pruned_paths)
     finally:
         lock.rmdir()
 
@@ -251,6 +341,10 @@ def main(argv=None):
     parser.add_argument('--repo', default='CosmoGao/frontend-standard', help='GitHub owner/name')
     parser.add_argument('--target', type=Path, default=Path('.'), help='业务项目根目录')
     parser.add_argument('--dest', default='docs/frontend-standard', help='项目内的规范目录')
+    parser.add_argument('--profile', choices=('full', 'skill'), default='full',
+                        help='同步档案：full 同步完整分发清单，skill 剔除仓库自维护 AGENTS.md 且默认不改写项目规则文件')
+    parser.add_argument('--prune', action='store_true',
+                        help='按目标目录旧 MANIFEST.sha256 差集安全清理已移除的受管孤儿文件')
     agents = parser.add_mutually_exclusive_group()
     agents.add_argument('--agent-file', action='append', help='项目内规则文件，可重复，默认 AGENTS.md')
     agents.add_argument('--no-agent-files', action='store_true', help='跳过规则文件')
@@ -261,6 +355,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.check and args.source is None and args.version is None:
         parser.error('同步或预览需要 --source 或 --version')
+    if args.prune and args.check:
+        parser.error('--prune 不能与 --check 同时使用')
 
     summary = {'files': [], 'errors': []}
     try:
@@ -268,17 +364,20 @@ def main(argv=None):
         dest = relative(args.dest)
         source_files = None
         if args.source is not None:
-            source_files = local_package(args.source.resolve())
+            source_files = apply_profile(local_package(args.source.resolve()), args.profile)
         elif args.version is not None:
-            source_files = tag_package(args.repo, args.version)
+            source_files = apply_profile(tag_package(args.repo, args.version), args.profile)
         files = source_files
         if args.check:
             files = local_package(local_path(root, dest))
+            unexpected = sorted(name.as_posix() for name in PROFILE_EXCLUDES[args.profile] if name in files)
+            if unexpected:
+                raise ValueError(f'{dest / MANIFEST} 包含 --profile {args.profile} 应剔除的文件：{", ".join(unexpected)}')
             if source_files and files[Path(MANIFEST)] != source_files[Path(MANIFEST)]:
-                raise ValueError(f'{dest / MANIFEST} 与指定来源版本不一致')
+                raise ValueError(f'{dest / MANIFEST} 与指定来源版本或档案不一致')
         changes = plan(args, root, dest, files)
         if not (args.check or args.dry_run):
-            apply(root, changes)
+            apply(root, changes, dest)
         for change in changes:
             summary['files'].append({'path': change.name.as_posix(), 'kind': change.kind,
                                      'status': change.status})
