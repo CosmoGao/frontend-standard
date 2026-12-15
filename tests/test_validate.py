@@ -617,6 +617,9 @@ const c = <span className="backdrop-blur" />;
             ('tw4-outline-px.html', '<button class="outline-none focus-visible:outline-[2px]">保存</button>', []),
             ('tw4-outline-var.html', '<button class="outline-none focus-visible:outline-[var(--focus-width)]">保存</button>', []),
             ('tw4-outline-len-var.html', '<button class="outline-none focus-visible:outline-[length:var(--focus-width)]">保存</button>', []),
+            ('tw4-outline-paren-len.html', '<button class="outline-none focus-visible:outline-(length:--focus-width)">保存</button>', []),
+            ('tw4-ring-paren-len.html', '<button class="outline-hidden focus-visible:ring-(length:--focus-width)">保存</button>', []),
+            ('tw4-outline-paren-color.html', '<button class="outline-none focus-visible:outline-(--color-focus)">保存</button>', [1]),
             ('tw4-outline-0.html', '<button class="outline-none focus-visible:outline-0">保存</button>', [1]),
             ('tw4-outline-offset.html', '<button class="outline-none focus-visible:outline-offset-2">保存</button>', [1]),
             ('tw4-outline-color.html', '<button class="outline-none focus-visible:outline-focus">保存</button>', [1]),
@@ -717,9 +720,10 @@ const c = <span className="backdrop-blur" />;
   background: oklab(0.5 -0.1 -0.1);
 `;
 const obj = { borderColor: 'rgb(10, 20, 30)' };
+const cls = cn("bg-[rgb(15,23,42)]", "text-[hsl(221,83%,53%)]");
 const view = <>
   <div style={{ color: 'rgba(15, 23, 42, 0.8)' }} />
-  <div className="bg-[oklch(0.62_0.21_259)]" />
+  <div className="bg-[oklch(0.62_0.21_259)] bg-[rgb(15,23,42)] bg-[rgba(15,23,42,0.5)] text-[hsl(221,83%,53%)] shadow-[0_4px_12px_rgba(15,23,42,0.15)]" />
   <div className="bg-blue-600 text-slate-500 border-gray-200 dark:bg-slate-900 hover:text-red-500 bg-slate-900/80" />
   <div className="bg-white text-black ring-emerald-500 outline-amber-400 fill-rose-500 stroke-cyan-600" />
   <div className="from-indigo-500 via-violet-500 to-fuchsia-500 divide-zinc-200 accent-teal-600 caret-sky-500 decoration-orange-500" />
@@ -748,12 +752,14 @@ const view = <>
         self.assertEqual(by_file['colors.tsx'], [
             (2, 'raw-color-function'),
             (4, 'raw-color-function'),
-            (6, 'raw-color-function'),
+            (5, 'raw-color-function'),
+            (5, 'raw-color-function'),
             (7, 'raw-color-function'),
-            *[(8, 'tailwind-palette-color')] * 6,
+            *[(8, 'raw-color-function')] * 5,
             *[(9, 'tailwind-palette-color')] * 6,
-            *[(10, 'tailwind-palette-color')] * 7,
+            *[(10, 'tailwind-palette-color')] * 6,
             *[(11, 'tailwind-palette-color')] * 7,
+            *[(12, 'tailwind-palette-color')] * 7,
         ])
         self.assertNotIn('tokens.css', by_file)
         self.assertNotIn('brand-overrides.css', by_file)
@@ -785,8 +791,11 @@ input.ok { border-width: var(--border-width); border-color: var(--color-control-
         border_tsx = self.write('control-border.tsx', '''const view = <>
   <Input className="border-[var(--border)]" />
   <input style={{ borderColor: "var(--border)" }} />
-  <div className="border-[var(--border)]" />
-  <Input className="border-[var(--color-control-border)]" />
+  <Input className="border-(--border)" />
+  <Input className="border-(--color-border)" />
+  <Input className="border-[var(--border,var(--color-border))]" />
+  <div className="border-[var(--border)] border-(--border)" />
+  <Input className="border-[var(--color-control-border)] border-(--color-control-border)" />
 </>;
 ''')
         self.assertEqual([(f['line'], f['rule']) for f in self.audit(border_css, status=1)['findings']], [
@@ -796,6 +805,9 @@ input.ok { border-width: var(--border-width); border-color: var(--color-control-
         self.assertEqual([(f['line'], f['rule']) for f in self.audit(border_tsx, status=1)['findings']], [
             (2, 'control-uses-decorative-border'),
             (3, 'control-uses-decorative-border'),
+            (4, 'control-uses-decorative-border'),
+            (5, 'control-uses-decorative-border'),
+            (6, 'control-uses-decorative-border'),
         ])
 
     def test_jsx_in_attribute_expressions(self):

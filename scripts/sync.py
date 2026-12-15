@@ -370,9 +370,18 @@ def main(argv=None):
         files = source_files
         if args.check:
             files = local_package(local_path(root, dest))
-            unexpected = sorted(name.as_posix() for name in PROFILE_EXCLUDES[args.profile] if name in files)
+            excluded = PROFILE_EXCLUDES[args.profile]
+            unexpected = sorted(name.as_posix() for name in excluded if name in files)
             if unexpected:
                 raise ValueError(f'{dest / MANIFEST} 包含 --profile {args.profile} 应剔除的文件：{", ".join(unexpected)}')
+            leftover = sorted(
+                (dest / name).as_posix() for name in excluded
+                if dest != Path('.') and local_path(root, dest / name).exists()
+            )
+            if leftover:
+                raise ValueError(
+                    f'目标目录仍残留 --profile {args.profile} 应剔除的文件：{", ".join(leftover)}，请先清理残留文件'
+                )
             if source_files and files[Path(MANIFEST)] != source_files[Path(MANIFEST)]:
                 raise ValueError(f'{dest / MANIFEST} 与指定来源版本或档案不一致')
         changes = plan(args, root, dest, files)

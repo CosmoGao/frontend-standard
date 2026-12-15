@@ -482,6 +482,26 @@ class SyncTests(unittest.TestCase):
                               cwd=skill_dir, capture_output=True, text=True, encoding='utf-8')
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_profile_skill_check_detects_leftover_agents_on_disk(self):
+        dest = '.agents/skills/fs'
+        skill_dir = self.target / dest
+        # 先按 full 同步，再漏传 --prune 直接切到 --profile skill，导致磁盘残留 <dest>/AGENTS.md
+        self.cli('--dest', dest, '--no-agent-files', source=ROOT)
+        self.cli('--dest', dest, '--profile', 'skill', source=ROOT)
+        self.assertTrue((skill_dir / 'AGENTS.md').is_file())
+
+        # 无论是否传 --source，--profile skill --check 都必须检出磁盘残留的 <dest>/AGENTS.md
+        for check_source in (False, True):
+            with self.subTest(check_source=check_source):
+                res = self.cli('--dest', dest, '--profile', 'skill', '--check',
+                               check_source=check_source, source=ROOT, code=1)
+                self.assertIn(dest + '/AGENTS.md', ' '.join(res['errors']))
+
+        # 清理残留文件后，--profile skill --check 恢复通过
+        (skill_dir / 'AGENTS.md').unlink()
+        self.cli('--dest', dest, '--profile', 'skill', '--check', check_source=False)
+        self.cli('--dest', dest, '--profile', 'skill', '--check', source=ROOT)
+
 
 if __name__ == '__main__':
     unittest.main()

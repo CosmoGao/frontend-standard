@@ -965,7 +965,7 @@ AUDIT_EXT = STYLE_EXT | {'.ts', '.tsx', '.js', '.jsx', '.vue', '.svelte', '.html
 AUDIT_SKIP = {'.git', 'node_modules', 'dist', 'build', '.next', '.nuxt', '.venv', 'venv', '__pycache__', 'coverage'}
 HEX = re.compile(r'#(?:[\da-f]{8}|[\da-f]{6}|[\da-f]{3})(?![\w-])', re.I)
 COLOR_FUNC = re.compile(
-    r'\b(?:rgba?|hsla?|oklch|oklab)\(\s*(?!from\b)(?![^()]*\bvar\()[^()]*\d[^()]*\)',
+    r'(?<![A-Za-z0-9-])(?:rgba?|hsla?|oklch|oklab)\(\s*(?!from(?:\s|_))(?![^()]*(?<![A-Za-z0-9-])var\()[^()]*\d[^()]*\)',
     re.I,
 )
 TW_PALETTE_COLOR = re.compile(
@@ -975,6 +975,10 @@ TW_PALETTE_COLOR = re.compile(
     r'emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-'
     r'(?:50|[1-9]00|950)|white|black)'
     r'(?:/(?:\d+(?:\.\d+)?|\[[^\]]+\]))?$'
+)
+CLASS_TOKEN = re.compile(r"""(?:[^\s"'\x60{},()\[\]]+|\[[^\s"'\x60{}\[\]]*\]|\([^\s"'\x60{},()]*\)|[()\[\]])+""")
+DECORATIVE_BORDER_CLASS = re.compile(
+    r'^border-(?:border|\[\s*var\(\s*--(?:color-)?border\s*(?:,[^\]]+)?\)\s*\]|\(\s*--(?:color-)?border\s*\))$'
 )
 QUOTED = r""""(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'"""
 JS_STRING = QUOTED + r'|\x60(?:\\.|[^\x60\\])*\x60'
@@ -1263,22 +1267,46 @@ def decorative(value):
     return re.search(r'var\(\s*--(?:color-)?border\s*(?:,|\))', value)
 
 
+def unwrap_parens(token):
+    """只剥离词首/词尾多余的外层括号，保留工具类内部成对的 (...)。"""
+    while token.startswith('(') and token.endswith(')'):
+        depth = 0
+        wrapped = True
+        for i, ch in enumerate(token):
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0 and i < len(token) - 1:
+                    wrapped = False
+                    break
+        if not wrapped or depth != 0:
+            break
+        token = token[1:-1]
+    while token.startswith('(') and token.count('(') > token.count(')'):
+        token = token[1:]
+    while token.endswith(')') and token.count(')') > token.count('('):
+        token = token[:-1]
+    return token
+
+
 def examine_classes(classes, pos, control, row, hit):
-    words = list(re.finditer(r"""[^\s"'\x60{},]+""", classes))
+    words = [(word.start(), word[0], unwrap_parens(word[0])) for word in CLASS_TOKEN.finditer(classes)]
     # ring 或正宽度 outline 会绘制可见焦点；仅声明颜色、偏移或 0 宽度不能恢复可见焦点。
     size = r'(?:[1-9]\d*(?:\.\d+)?|0?\.\d*[1-9]\d*)'
     width = (rf'(?:{size}|\[(?:(?:length:)?{size}(?:px|rem|em)|length:var\(--[\w-]+\)|var\(--focus-width\))\]|'
              r'\(length:--[\w-]+\))')
     indicator = rf'(?:^|:)focus-visible:!?(?:ring(?:-{width})?|outline(?:-(?:solid|dashed|dotted|double|{width}))?)!?$'
-    focus = any(re.search(indicator, word[0].strip('()')) for word in words)
+    focus = any(re.search(indicator, utility) for _, _, utility in words)
     placeholder_slash_re = re.compile(
         r'(?:^|:)placeholder:(?:[^:\s]+:)*!?text-'
-        r'(?!(?:xs|sm|base|lg|[2-9]?xl)/|\[\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\]/|\[length:)'
+        r'(?!(?:xs|sm|base|lg|[2-9]?xl)/|\[\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\]/|\[length:|\(length:)'
         r'[^/\s]+/([^\s!]+)!?$'
     )
-    for word in words:
-        utility = word[0].strip('()')
-        start = pos + word.start()
+    for word_start, raw, utility in words:
+        if not utility:
+            continue
+        start = pos + word_start + raw.find(utility)
         base = utility.rsplit(':', 1)[-1].strip('!')
         if base in ('outline-none', 'outline-hidden') and not focus:
             hit('outline-none-no-focus', start)
@@ -1293,7 +1321,7 @@ def examine_classes(classes, pos, control, row, hit):
                 hit('placeholder-opacity', start)
         if re.fullmatch(r'backdrop-blur(?:-(?!none$|0$)[\w\[\].%-]+)?', base):
             hit('glassmorphism-backdrop', start)
-        if control and base.split('/', 1)[0] in ('border-[var(--color-border)]', 'border-[var(--border)]', 'border-border'):
+        if control and DECORATIVE_BORDER_CLASS.fullmatch(base.split('/', 1)[0]):
             hit('control-uses-decorative-border', start)
         if row and re.fullmatch(r'h-(?:\d+(?:\.\d+)?|\[\d*\.?\d+(?:px|r?em|pt|ch|vh|vw)\])', base):
             hit('fixed-table-row-height', start)
@@ -1302,11 +1330,9 @@ def examine_classes(classes, pos, control, row, hit):
         if re.search(r'(?:^|:)!?(?:bg|text|border(?:-[trblxyse])?|ring(?:-offset)?|outline|fill|stroke|'
                      r'from|via|to|shadow|divide|accent|caret|decoration)-\[', utility):
             paint = re.sub(CSS_URL, blank, utility, flags=re.I)
-            color = HEX.search(paint)
-            if color:
+            for color in HEX.finditer(paint):
                 hit('raw-hex-color', start + color.start())
-            func = COLOR_FUNC.search(paint)
-            if func:
+            for func in COLOR_FUNC.finditer(paint):
                 hit('raw-color-function', start + func.start())
         for match in HSL_VAR.finditer(utility):
             hit('hsl-wrap-var', start + match.start(), match[1])
